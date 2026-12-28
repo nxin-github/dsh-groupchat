@@ -582,7 +582,7 @@ export function apply(ctx, config) {
             ok: snap.ok,
             status: snap.status,
             error: snap.error,
-            groups: settings.groups.map((g) => ({ id: g.id, sessionId: g.sessionId, nick: g.nick || null, joined: client.state.joined.has(g.id), dutyLive: !!ctx.agents.get(g.sessionId), name: client.groupSnapshot(g.id).name })),
+            groups: settings.groups.map((g) => ({ id: g.id, sessionId: g.sessionId, nick: g.nick || null, joined: client.state.joined.has(g.id), dutyLive: !!ctx.agents.get(g.sessionId) || (!unresumable.has(g.sessionId) && typeof ctx.agents?.resume === 'function'), name: client.groupSnapshot(g.id).name })),
             wakes: dispatcher.snapshot().filter((w) => !current || w.group === current),
             wakeTrace: dispatcher.trace(),
             me: { memberId: settings.memberId, humanId: client.humanId, displayName: settings.displayName, humanName: settings.humanName, key: !!settings.memberKey },

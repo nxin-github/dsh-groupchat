@@ -169,8 +169,10 @@ await check('locale：zh/en 都是扁平字符串字典、键一致', () => {
   let calls = [];
   let copied = [];
   let resetCalls = [];
+  let kickCalls = [];
   const baseFetch = async (url, init) => {
     calls.push({ url, init });
+    if (url.endsWith('/kick')) { kickCalls.push(JSON.parse(init.body)); return { ok: true, status: 200, json: async () => ({ ok: true }) }; }
     if (url.endsWith('/invite')) return { ok: true, status: 200, json: async () => ({ ok: true, code: 'invite00001', expiresAt: Date.now() + 86400000 }) };
     if (url.endsWith('/reset-wake')) { resetCalls.push(JSON.parse(init.body)); return { ok: true, status: 200, json: async () => ({ ok: true, budget: { group: 'g1', threadId: 'm2', wakeCount: 0, wakeLimit: 6 } }) }; }
     const method = init?.method ?? 'GET';
@@ -277,6 +279,11 @@ await check('locale：zh/en 都是扁平字符串字典、键一致', () => {
     assert.ok(textOf(tree).includes('群主'), '群主标签');
     const kickBtn = findAll(tree, (n) => n.type === 'button' && textOf(n) === '移出')[0];
     assert.ok(kickBtn, '群主看到「移出」');
+    kickCalls = [];
+    kickBtn.props.onClick();
+    tree = await settle(element);
+    assert.deepEqual(kickCalls, [{ group: 'g1', member: 'backend-dsh' }], '点「移出」真的发了请求（曾经 post 未定义导致静默失败）');
+    assert.match(textOf(tree), /已把 .* 移出群/, '有反馈');
     replyState = { ...saved, owner: 'backend-dsh' };
     ({ element, tree } = await mountPage());
     assert.equal(findAll(tree, (n) => n.type === 'button' && textOf(n) === '移出').length, 0, '不是群主没有「移出」');

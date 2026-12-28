@@ -713,7 +713,7 @@ select.dsgc-input{appearance:auto}
           if (!groupId) return;
           setKicking(m.id);
           try {
-            const response = await post('api/dsh-groupchat/kick', { group: groupId, member: m.id });
+            const response = await fetch('api/dsh-groupchat/kick', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ group: groupId, member: m.id }), signal: AbortSignal.timeout(15_000) });
             const result = await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(result?.error ?? `HTTP ${response.status}`);
             setNotice({ kind: 'ok', text: text('kicked', { nick: m.nick }) });
