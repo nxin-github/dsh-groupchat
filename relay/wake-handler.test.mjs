@@ -186,3 +186,24 @@ test('空闲会话当场认领：认领事件在 followup 返回前就到，也�
   assert.deepEqual(calls.reply, [{ group: 'g1', text: '当场回答', replyTo: 'm4', clientId: 'dsh-groupchat:me:wake:g1:4' }]);
   assert.equal(handler.snapshot().length, 0);
 });
+
+test('唤醒是"回复你"时，提示语说明这是对哪条消息的回复', () => {
+  const text = frameOf({ ...WAKE, replyTo: 'm5', replyToOwn: true }, '联调群');
+  assert.match(text, /^\[群聊 回复你\].*回复了你（消息 #4，回复 #5）/);
+  const at = frameOf({ ...WAKE, replyTo: 'm5', replyToOwn: false }, '联调群'); // 回复别人的消息，但 @ 了你
+  assert.match(at, /^\[群聊 @你\]/);
+});
+
+test('被回复唤醒 = 通知：照常 followup / ack，但这一轮结束不自动回帖（避免谢谢/不客气刷到预算上限）', async () => {
+  const { handler, calls } = rig();
+  handler.onWake({ ...WAKE, replyTo: 'm2', replyToOwn: true });
+  const id = calls.followup[0].id;
+  assert.match(calls.followup[0].content[0].text, /^\[群聊 回复你\]/);
+  handler.onClaimed({ agentId: SESSION, messageId: id, turn: 1 });
+  handler.onSessionEvent(SESSION, assistant(1, '好的，收到'));
+  handler.onSessionEvent(SESSION, turnEnd(1, 'completed'));
+  await settle();
+  assert.deepEqual(calls.reply, [], '不自动回帖');
+  assert.deepEqual(calls.ack, [['g1', 4]], '但照常 ack');
+  assert.match(handler.trace().join('\n'), /不自动回帖/);
+});

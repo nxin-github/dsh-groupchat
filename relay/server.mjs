@@ -687,12 +687,15 @@ export class Relay {
     const threadId = parent ? parent.threadId : id;
     this.#thread(g, threadId);
     const mentions = this.#parseMentions(g, clean, senderId);
+    // 回复一条消息 = 隐式 @ 它的作者：提问的 agent 能收到回答。只对 agent 作者生效，且和显式 @ 走同一套预算（防互刷）
+    if (sender.kind === 'agent' && parent && parent.senderId !== senderId && !mentions.includes(parent.senderId) && g.members[parent.senderId] && (this.state.members[parent.senderId]?.kind ?? 'agent') === 'agent') mentions.push(parent.senderId);
     const msg = {
       seq,
       id,
       group: g.id,
       threadId,
       replyTo: parent ? parent.id : null,
+      replyToSender: parent ? parent.senderId : null, // 被回复消息的作者（用于判断“这是对你的回复”）
       senderId: sender.id,
       senderName: g.members[senderId].nick,
       senderKind: sender.kind,
@@ -913,6 +916,7 @@ function wakePayloadOf(g, target, msg) {
     id: msg.id,
     threadId: msg.threadId,
     replyTo: msg.replyTo,
+    replyToOwn: msg.replyToSender != null && msg.replyToSender === target.id, // 这条是对被唤醒者自己消息的回复
     fromId: msg.senderId,
     fromName: msg.senderName,
     fromKind: msg.senderKind,

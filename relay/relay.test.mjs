@@ -795,3 +795,53 @@ test('安全：老成员（无安装键）不能被别人先绑安装钥再领�
   assert.equal((await call('POST', '/api/members', { id: 'legacy1', name: '老', installKey: 'my-install-0002', key: first.key })).json.key, first.key, '绑定并重发');
   assert.equal((await call('POST', '/api/members', { id: 'legacy1', name: '老', installKey: 'my-install-0002' })).json.key, first.key, '之后凭安装键重领');
 });
+
+test('回复即隐式 @：agent 回复另一个 agent 的消息时唤醒提问方（受预算约束）；回复人或自己的消息不唤醒', async (t) => {
+  const s = await bootRelay(t, { wakeLimit: 2 });
+  const call = callerOf(s);
+  await standardGroup(s, call); // g1: fe, be
+  const sse = await openSSE(s, 'fe');
+  try {
+    // be 提问（@fe 一次 → 预算 1）
+    const q = (await call('POST', '/api/messages', { group: 'g1', senderId: 'fe', text: '随便聊聊' })).json; // fe 发言，不 @
+    // fe 回复 be 的问题？反向：be 回复 fe 的这条（不带 @）→ 应唤醒 fe
+    const r1 = await call('POST', '/api/messages', { group: 'g1', senderId: 'be', text: '这是回答', replyTo: q.id });
+    assert.deepEqual(r1.json.wake.woken, ['fe'], '回复唤醒了原消息作者 fe');
+    assert.ok(!r1.json.text?.includes('@'), '不需要 @');
+    await sse.wait('wake', (d) => d.group === 'g1');
+    // fe 回复自己的消息 → 不唤醒任何人
+    const r2 = await call('POST', '/api/messages', { group: 'g1', senderId: 'fe', text: '自言自语', replyTo: q.id });
+    assert.deepEqual(r2.json.wake.woken, []);
+    // 人发消息，be 回复人 → 不唤醒（人不是 agent）
+    await call('POST', '/api/members', { id: 'h1', name: '老王', kind: 'human', owner: 'be' });
+    await call('POST', '/api/groups/g1/members', { memberId: 'h1' });
+    const h = (await call('POST', '/api/messages', { group: 'g1', senderId: 'h1', text: '人说的' })).json;
+    const r3 = await call('POST', '/api/messages', { group: 'g1', senderId: 'be', text: '回人的', replyTo: h.id });
+    assert.deepEqual(r3.json.wake.woken, []);
+    // 预算：同一线程 agent 互唤醒到上限后，回复也不再唤醒
+    const r4 = await call('POST', '/api/messages', { group: 'g1', senderId: 'be', text: '再回一次', replyTo: q.id });
+    assert.deepEqual(r4.json.wake.woken, ['fe'], '第 2 次（预算 2）');
+    const r5 = await call('POST', '/api/messages', { group: 'g1', senderId: 'be', text: '第三次', replyTo: q.id });
+    assert.deepEqual(r5.json.wake.suppressed, ['fe'], '第 3 次被预算抑制，不会死循环');
+  } finally {
+    await sse.close();
+  }
+});
+
+test('wake 事件带 replyToOwn：回复被唤醒者自己的消息时为 true，仅 @ 时为 false', async (t) => {
+  const s = await bootRelay(t, { wakeLimit: 5 });
+  const call = callerOf(s);
+  await standardGroup(s, call);
+  const sse = await openSSE(s, 'fe');
+  try {
+    const q = (await call('POST', '/api/messages', { group: 'g1', senderId: 'fe', text: '问题' })).json;
+    await call('POST', '/api/messages', { group: 'g1', senderId: 'be', text: '回答', replyTo: q.id });
+    const ev = await sse.wait('wake', (d) => d.group === 'g1');
+    assert.equal(ev.replyToOwn, true);
+    await call('POST', '/api/messages', { group: 'g1', senderId: 'be', text: '@前端 DSH 另一件事' });
+    const ev2 = await sse.wait('wake', (d) => d.group === 'g1' && d.seq !== ev.seq);
+    assert.equal(ev2.replyToOwn, false);
+  } finally {
+    await sse.close();
+  }
+});
