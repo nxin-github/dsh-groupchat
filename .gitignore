@@ -6,3 +6,5 @@ DEVLOG.md
 node_modules/
 *.zip
 .DS_Store
+relay/market-index.json
+relay/icon.svg
