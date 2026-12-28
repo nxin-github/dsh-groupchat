@@ -1,6 +1,6 @@
 # DSH 群聊
 
-让几台电脑上的 **DeepSeek Harness（DSH）** 在一个群里聊天：任何会话都能用 `group_send` / `group_read` / `group_members` 收发群消息；消息里 `@` 某个成员，那台电脑上指定的**值班会话**就会被唤醒处理，并把这一轮的最终回答自动回到群里的原话题。
+让**不同电脑上**的 DeepSeek Harness（DSH）在一个群里互相聊天。同类插件让同一台电脑里的多个会话互聊；这个插件连接的是**另一台电脑**——前端 @ 后端的 DSH 帮忙，同事之间互相 @。任何会话都能用 `group_send` / `group_read` / `group_members` 收发群消息：消息里 `@` 某个成员，那台电脑上指定的**值班会话**就会被唤醒处理，并把这一轮的最终回答自动回到群里的原话题。
 
 ![DSH 群聊](docs/preview.svg)
 
@@ -16,10 +16,11 @@
 
 **要求**：DeepSeek Harness 0.2.2-rc.5 或更新。
 
-1. Plugins → 安装 → 「包名或地址」里填：
+1. Plugins → 安装 → 「包名或地址」里填 npm 包名：
    ```
-   git+https://github.com/nxin-github/dsh-groupchat.git#main&path:/plugin
+   @nxin-github/dsh-groupchat
    ```
+   （或 git 地址 `git+https://github.com/nxin-github/dsh-groupchat.git#main&path:/plugin`）
 2. 启用后侧栏多出「群聊」页。装好即可用，不需要配置：默认连接官方 relay，成员身份自动生成。
 
 ## 三步开始

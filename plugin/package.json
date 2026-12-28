@@ -1,5 +1,5 @@
 {
-  "name": "dsh-groupchat",
+  "name": "@nxin-github/dsh-groupchat",
   "version": "1.0.0",
   "private": false,
   "type": "module",
@@ -52,5 +52,9 @@
     "groupchat",
     "chat",
     "relay"
-  ]
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
 }
