@@ -713,8 +713,11 @@ test('在线 = 连着 relay 且在值班：值班会话没开时成员显示离�
 test('可选的插件市场索引：没有文件 404；有文件原样提供', async (t) => {
   const s = await bootRelay(t, { token: '' });
   const call = callerOf(s);
-  assert.equal((await call('GET', '/plugins/index.json')).status, 404);
   const file = path.join(path.dirname(fileURLToPath(import.meta.url)), 'market-index.json');
+  // 本地可能有真实索引（gitignore 的部署文件）：先挪开，测完放回
+  const real = fs.existsSync(file) ? fs.readFileSync(file) : null;
+  if (real) fs.rmSync(file);
+  assert.equal((await call('GET', '/plugins/index.json')).status, 404);
   fs.writeFileSync(file, JSON.stringify({ format: 1, title: '测试' }));
   try {
     const r = await call('GET', '/plugins/index.json');
@@ -722,5 +725,6 @@ test('可选的插件市场索引：没有文件 404；有文件原样提供', a
     assert.equal(r.json.format, 1);
   } finally {
     fs.rmSync(file, { force: true });
+    if (real) fs.writeFileSync(file, real);
   }
 });
