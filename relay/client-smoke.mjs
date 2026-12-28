@@ -11,6 +11,7 @@
 
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const PLUGIN_DIR = fileURLToPath(new URL('../plugin/', import.meta.url));
@@ -98,7 +99,10 @@ const findAll = (node, pred) => {
 
 // ---------- 加载 client.js ----------
 let loaded;
-globalThis.window = { __ModuleLoader__: { load(definition) { loaded = definition; } }, addEventListener() {}, removeEventListener() {}, innerWidth: 1280, innerHeight: 800 };
+// client.js 注册的模块 id 必须等于包名（启动图按包名找工厂；写错会 import failed）
+const pkgName = JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, 'package.json'), 'utf8')).name;
+globalThis.window = { __ModuleLoader__: { load(definition) { loaded = definition;
+  if (definition.id !== pkgName) throw new Error(`client.js 注册的模块 id「${definition.id}」必须等于 package.json 的 name「${pkgName}」`); } }, addEventListener() {}, removeEventListener() {}, innerWidth: 1280, innerHeight: 800 };
 await import(pathToFileURL(path.join(PLUGIN_DIR, 'client.js')).href + '?smoke');
 assert.ok(loaded, 'client.js 应调用 window.__ModuleLoader__.load');
 
@@ -124,8 +128,8 @@ const check = async (name, fn) => { try { await fn(); console.log(`ok   ${name}`
 
 // ---------- 1. 注册 ----------
 await check('槽注册：main.key、sidebar.id、row-config key（<包名>#<行 id>）', () => {
-  assert.deepEqual([...registered.keys()].sort(), ['main:groupchat', 'plugins.row.config:@local/dsh-groupchat#dsh-groupchat', 'sidebar.panellist:groupchat']);
-  assert.equal(registered.get('plugins.row.config:@local/dsh-groupchat#dsh-groupchat').options.locale, 'dsh-groupchat');
+  assert.deepEqual([...registered.keys()].sort(), ['main:groupchat', 'plugins.row.config:' + `${pkgName}#dsh-groupchat`, 'sidebar.panellist:groupchat']);
+  assert.equal(registered.get('plugins.row.config:' + `${pkgName}#dsh-groupchat`).options.locale, 'dsh-groupchat');
   assert.equal(registered.get('sidebar.panellist:groupchat').options.label(), '群聊');
 });
 await check('locale：zh/en 都是扁平字符串字典、键一致', () => {
@@ -471,7 +475,7 @@ await check('locale：zh/en 都是扁平字符串字典、键一致', () => {
 
 // ---------- 3. 配置表单 ----------
 {
-  const Form = registered.get('plugins.row.config:@local/dsh-groupchat#dsh-groupchat').Component;
+  const Form = registered.get('plugins.row.config:' + `${pkgName}#dsh-groupchat`).Component;
   const t = ctx.locale.bind('dsh-groupchat');
   await check('配置页：一句话“不需要配置”，没有任何输入框', async () => {
     const form2 = { get state() { return { status: 'ready', value: { memberId: 'me' }, revision: 3, writable: true }; }, mutate: async () => true };

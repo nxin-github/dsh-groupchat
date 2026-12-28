@@ -8,7 +8,7 @@
  * 用到的 DSH 接口及依据见 dsh-groupchat/README.md 的「确认过的 API」第 6、7 节。
  */
 (function () {
-  const PLUGIN_ID = '@local/dsh-groupchat';
+  const PLUGIN_ID = '@nxin-github/dsh-groupchat'; // 必须等于 package.json 的 name：启动图按包名找这个工厂
   const NS = 'dsh-groupchat'; // 自己的文案命名空间，zh 和 en 都要给
   const PANEL_ID = 'groupchat'; // 侧栏入口的 id，同时是 main 面板的 key，两者必须相等
   const ROW_ID = 'dsh-groupchat'; // cordis.patch.yml 里那一行的 id，也是 Host 侧设置命名空间的名字
