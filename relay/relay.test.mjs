@@ -751,3 +751,34 @@ test('同一台机器换了成员 id（重装/重配）：带同一 installKey �
   await call('POST', '/api/members', { id: 'z2', name: 'zehua' });
   assert.equal(s.relay.state.members.z2.installKey, 'install-aaaa-1111');
 });
+
+test('密钥重发：带同一安装键再登记 → 重发同一把密钥；没有安装键或不匹配 → 不发', async (t) => {
+  const s = await bootRelay(t, { token: '' });
+  const call = callerOf(s);
+  const first = (await call('POST', '/api/members', { id: 'k1', name: '甲', installKey: 'install-kk-0001' })).json;
+  assert.match(first.key, /^[0-9a-f]{48}$/);
+  assert.equal((await call('POST', '/api/members', { id: 'k1', name: '甲' })).json.key, undefined, '没带安装键：不发');
+  assert.equal((await call('POST', '/api/members', { id: 'k1', name: '甲', installKey: 'install-other-9999' })).json.key, undefined, '安装键不对：不发');
+  assert.equal((await call('POST', '/api/members', { id: 'k1', name: '甲', installKey: 'install-kk-0001' })).json.key, first.key, '同一安装键：重发同一把');
+  await call('POST', '/api/members', { id: 'old', name: '老' });
+  assert.equal((await call('POST', '/api/members', { id: 'old', name: '老' })).json.key, undefined, '老成员（登记过、没安装键）不再发');
+});
+
+test('密钥是随机的（不能是全 0）；启动时把历史全 0 密钥作废重发', async (t) => {
+  const s = await bootRelay(t, { token: '' });
+  const call = callerOf(s);
+  const k = (await call('POST', '/api/members', { id: 'k9', name: '乙' })).json.key;
+  assert.match(k, /^[0-9a-f]{48}$/);
+  assert.notEqual(k, '0'.repeat(48), '不是全 0');
+  assert.notEqual(k, (await call('POST', '/api/members', { id: 'k10', name: '丙' })).json.key, '两把不同');
+  // 全 0 的老密钥在加载时作废重发
+  const dataDir = tempDir();
+  try {
+    fs.writeFileSync(path.join(dataDir, 'state.json'), JSON.stringify({ version: 3, seq: 0, members: { k9: { id: 'k9', name: '乙', kind: 'agent', key: '0'.repeat(48) } }, groups: {} }));
+    const { Relay: R } = await import('./server.mjs');
+    const r2 = new R({ dataDir });
+    assert.notEqual(r2.state.members.k9.key, '0'.repeat(48), '全 0 密钥在加载时被换掉');
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});

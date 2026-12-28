@@ -56,7 +56,8 @@ const GROUP_ID_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
 export const GENERATED_GROUP_ID = /^[a-z0-9]{6}$/;
 /** 邀请码字母表：去掉 0/o/1/l/i，10 位约 6×10¹³ 种 */
 function randomKey() {
-  return Array.from({ length: 6 }, () => randomInt(0, 1 << 32).toString(16).padStart(8, '0')).join('');
+  // 注意：JS 里 1 << 32 等于 1（位移按 32 取模），必须用 2 ** 32；之前因此生成过全 0 的密钥
+  return Array.from({ length: 6 }, () => randomInt(0, 2 ** 32).toString(16).padStart(8, '0')).join('');
 }
 function isLoopback(address) {
   return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
@@ -191,7 +192,7 @@ export class Relay {
     this.state = this.#load();
     // 老成员补密钥；老群补群主（最早的 agent 成员）
     let migrated = false;
-    for (const m of Object.values(this.state.members)) if (!m.key) { m.key = randomKey(); migrated = true; }
+    for (const m of Object.values(this.state.members)) if (!m.key || m.key === '0'.repeat(48)) { m.key = randomKey(); migrated = true; } // 全 0 的是旧 bug 生成的，作废重发
     for (const g of Object.values(this.state.groups)) {
       if (!g.owner) {
         const first = Object.entries(g.members).filter(([mid]) => this.state.members[mid]?.kind !== 'human').sort((a, b) => a[1].joinedAt - b[1].joinedAt)[0];
@@ -296,13 +297,17 @@ export class Relay {
     const existing = this.state.members[id];
     if (existing && existing.kind !== kind) throw new RelayError(400, `成员 ${id} 已按 kind=${existing.kind} 登记`);
     const cleanInstall = typeof installKey === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(installKey) ? installKey : undefined;
-    const member = { id, name: cleanName, kind, ...(kind === 'human' && owner ? { owner } : {}), ...(cleanInstall ? { installKey: cleanInstall } : {}) };
-    // 密钥：新成员首次登记时生成并只在这时返回一次（特权操作要带它，防止冒充 id）
+    // 安装键一旦登记就不被别的请求改掉（否则冒充者能把它换掉来骗密钥重发）
+    const effectiveInstall = existing?.installKey ?? cleanInstall;
+    const member = { id, name: cleanName, kind, ...(kind === 'human' && owner ? { owner } : {}), ...(effectiveInstall ? { installKey: effectiveInstall } : {}) };
+    // 密钥：新成员首次登记时生成并只在这时返回一次（特权操作要带它，防止冒充 id）。
+    // 例外：带同一安装键再登记 = 同一台机器丢了密钥（重装/清配置），重发给它
     let key = existing?.key;
     if (!key) key = randomKey();
+    const reissue = existing && cleanInstall && existing.installKey === cleanInstall;
     this.state.members[id] = { ...existing, ...member, key };
     this.#commit();
-    this.#lastIssuedKey = !existing ? key : undefined;
+    this.#lastIssuedKey = !existing || reissue ? key : undefined;
     // 人成员：跟着所属 agent 成员已经加入的每一个群
     if (kind === 'human' && owner && this.hasMember(owner)) {
       for (const g of Object.values(this.state.groups)) {
