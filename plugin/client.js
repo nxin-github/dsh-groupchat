@@ -259,6 +259,17 @@
 .dsgc-msghead{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:2px;font-size:12px;color:var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary))}
 .dsgc-msghead b{font-weight:600;color:var(--dsw-alias-label-secondary)}
 .dsgc-row-me .dsgc-msghead{justify-content:flex-end}
+.dsgc-text.dsgc-text-md{white-space:normal}
+.dsgc-text-md table{border-collapse:collapse;margin:8px 0;font-size:13px;display:block;max-width:100%;overflow-x:auto}
+.dsgc-text-md th,.dsgc-text-md td{border:1px solid var(--dsw-alias-border-l2);padding:4px 10px;text-align:left}
+.dsgc-text-md th{background:var(--dsw-alias-bg-layer-2)}
+.dsgc-text-md pre{max-width:100%;overflow-x:auto;margin:8px 0;padding:10px 12px;border-radius:8px;background:var(--dsw-alias-bg-layer-2)}
+.dsgc-text-md code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px}
+.dsgc-text-md p{margin:6px 0}
+.dsgc-text-md p:first-child{margin-top:0}
+.dsgc-text-md p:last-child{margin-bottom:0}
+.dsgc-text-md ul,.dsgc-text-md ol{margin:6px 0;padding-left:22px}
+.dsgc-text-md h1,.dsgc-text-md h2,.dsgc-text-md h3,.dsgc-text-md h4{font-size:14px;font-weight:700;margin:10px 0 4px}
 .dsgc-text{margin:0;padding:7px 11px;border-radius:10px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);white-space:pre-wrap;word-break:break-word}
 .dsgc-row-me .dsgc-text{background:var(--dsw-alias-bg-layer-2)}
 .dsgc-mention{color:var(--dsw-alias-brand-primary);font-weight:600}
@@ -392,6 +403,20 @@ select.dsgc-input{appearance:auto}
       const React = require('react');
       const h = React.createElement;
       const { useState, useEffect, useRef, useCallback, useMemo } = React;
+      // 复用 DSH 会话页的 Markdown 渲染（加粗/列表/表格/代码块）；primitives 是外壳提供的模块，拿不到就退回纯文本
+      let MarkdownText = null;
+      try {
+        MarkdownText = require('@deepseek-ai/dsh-client-ui-primitives')?.MarkdownText ?? null;
+      } catch {
+        MarkdownText = null;
+      }
+      const MD_LABELS = {
+        code: { copyLabel: '复制', copiedLabel: '已复制', toolbarLabels: { codeLabel: '代码', wrapLabel: '自动换行', unwrapLabel: '不换行' } },
+        footnotes: '脚注',
+      };
+      // 有 Markdown 标记才走渲染器；普通短句仍用纯文本（更快、也保留原来的样式）
+      const MD_RE = /(^|\n)\s*(#{1,6} |[-*] |\d+\. |\|)|\*\*[^*]+\*\*|\x60[^\x60]+\x60|^[>-] |\n\s*\n/;
+      const looksLikeMarkdown = (text) => typeof text === 'string' && MD_RE.test(text);
 
       function PlusIcon({ size = 16 }) {
         return h('svg', { viewBox: '0 0 24 24', width: size, height: size, fill: 'none', stroke: 'currentColor', strokeWidth: 2.2, strokeLinecap: 'round', 'aria-hidden': true }, h('path', { d: 'M12 5v14M5 12h14' }));
@@ -500,7 +525,9 @@ select.dsgc-input{appearance:auto}
             message.replyTo
               ? h('span', { className: 'dsgc-reply' }, `${text('replyToLine', { seq: String(message.replyTo).replace(/^m/, '') })}${parent ? ` · ${parent}` : ''}`)
               : null,
-            h('p', { className: 'dsgc-text' }, renderText(message.text, memberNames)),
+            message.senderKind === 'agent' && MarkdownText && looksLikeMarkdown(message.text)
+              ? h('div', { className: 'dsgc-text dsgc-text-md' }, h(MarkdownText, { text: message.text, labels: MD_LABELS }))
+              : h('p', { className: 'dsgc-text' }, renderText(message.text, memberNames)),
             processingState ? h('p', { className: 'dsgc-processing' }, processingState === 'queued' ? text('processingQueued') : text('processing')) : null,
             mineHere ? null : h('div', { className: 'dsgc-actions' }, h('button', { className: 'dsgc-linkbtn', type: 'button', onClick: () => onReply(message.seq, senderName) }, text('replyAction'))),
           ),

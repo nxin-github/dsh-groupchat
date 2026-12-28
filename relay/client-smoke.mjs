@@ -119,7 +119,8 @@ const ctx = {
     register(options, Component) { registered.set(`${options.name}:${options.key ?? options.id}`, { options, Component }); },
   },
 };
-const module = loaded.factory((name) => (name === 'react' ? React : (() => { throw new Error(`unexpected require: ${name}`) })()));
+const primitivesStub = { MarkdownText: ({ text }) => h('div', { className: 'md-stub' }, text) };
+const module = loaded.factory((name) => (name === 'react' ? React : name === '@deepseek-ai/dsh-client-ui-primitives' ? primitivesStub : (() => { throw new Error(`unexpected require: ${name}`) })()));
 assert.deepEqual(module.inject, ['slots', 'locale']);
 module.apply(ctx);
 
@@ -287,6 +288,21 @@ await check('locale：zh/en 都是扁平字符串字典、键一致', () => {
     replyState = { ...saved, owner: 'backend-dsh' };
     ({ element, tree } = await mountPage());
     assert.equal(findAll(tree, (n) => n.type === 'button' && textOf(n) === '移出').length, 0, '不是群主没有「移出」');
+    replyState = saved;
+  });
+  await check('群聊页：agent 发的 Markdown 用 DSH 的 MarkdownText 渲染（加粗/表格/代码）；人发的仍是纯文本并保留 @ 高亮；无标记的 agent 消息也用纯文本', async () => {
+    const saved = replyState;
+    replyState = { ...saved, messages: [
+      { seq: 9, id: 'm9', threadId: 'm9', senderId: 'backend-dsh', senderKind: 'agent', text: '**加粗** 和表格\n\n| a | b |\n|---|---|\n| 1 | 2 |' },
+      { seq: 10, id: 'm10', threadId: 'm10', senderId: 'me.user', senderKind: 'human', text: '@后端 DSH 纯文本' },
+      { seq: 11, id: 'm11', threadId: 'm11', senderId: 'backend-dsh', senderKind: 'agent', text: '没有标记的普通回答' },
+    ] };
+    const { tree } = await mountPage();
+    const stubs = findAll(tree, (n) => n.type === 'div' && n.props.className === 'md-stub');
+    assert.equal(stubs.length, 1, '只有带 Markdown 标记的 agent 消息走 MarkdownText：' + stubs.length);
+    assert.match(textOf(stubs[0]), /加粗/);
+    assert.equal(findAll(tree, (n) => n.type === 'p' && n.props.className === 'dsgc-text').length, 2, '人发的 + 无标记的 agent 消息走纯文本');
+    assert.ok(findAll(tree, (n) => n.type === 'span' && n.props.className === 'dsgc-mention').length >= 1, '人发的消息保留 @ 高亮');
     replyState = saved;
   });
   await check('群聊页：切群用 ?group= 拉取；@ 候选按昵称；发送带 group 和 replyTo/clientId', async () => {
