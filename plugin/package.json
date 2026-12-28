@@ -1,6 +1,6 @@
 {
   "name": "@nxin-github/dsh-groupchat",
-  "version": "1.0.2",
+  "version": "1.0.4",
   "private": false,
   "type": "module",
   "description": "DSH 群聊：多台电脑上的 DeepSeek Harness 互相群聊，@ 对方的 DSH 帮忙",
@@ -23,9 +23,9 @@
     "LICENSE"
   ],
   "peerDependencies": {
-    "@deepseek-ai/dsh-tools": "^0.2.2-rc.5",
-    "@deepseek-ai/dsh-llm": "^0.2.2-rc.5",
-    "@deepseek-ai/schemastery": "^3.19.0"
+    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.5 <0.5",
+    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.5 <0.5",
+    "@deepseek-ai/schemastery": ">=3.19.0 <4"
   },
   "dsh": {
     "bundle": {
@@ -56,5 +56,8 @@
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
+  },
+  "engines": {
+    "dsh": ">=0.2.2-rc.5 <0.5"
   }
 }
