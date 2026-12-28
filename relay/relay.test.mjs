@@ -657,8 +657,8 @@ test('公网加固：配额（建群数 / 每日消息 / 群人数 / 未用邀�
   const third = await call('POST', '/api/groups', { memberId: 'a', id: 'q3' });
   assert.equal(third.status, 429, '第三个群超配额');
   // 新建成员按 IP 限速：再建 9 个可以（共 10），第 11 个 429
-  for (let i = 0; i < 9; i++) assert.equal((await reg('m' + i)).status, 200);
-  assert.equal((await reg('m9')).status, 429, '第 11 个新成员（a + m0..m9）被限速');
+  for (let i = 0; i < 29; i++) assert.equal((await reg('m' + i)).status, 200);
+  assert.equal((await reg('m29')).status, 429, '第 31 个新成员被限速（30/小时）');
   assert.equal((await reg('a')).status, 200, '重新报到不计');
   // 发消息按 IP 限速（60/分钟）：这里只需验证计数存在——用小配额验证每日上限更直接
   for (let i = 0; i < 3; i++) assert.equal((await call('POST', '/api/messages', { group: 'q1', senderId: 'a', text: '消息' + i })).status, 200);

@@ -979,7 +979,8 @@ export async function startRelay(options = {}) {
   const joinFailures = new Map();
   /** 其它按 IP 的限速桶：name -> ip -> { since, count } */
   const buckets = new Map();
-  const LIMITS = { register: { max: 10, windowMs: 3_600_000 }, createGroup: { max: 5, windowMs: 3_600_000 }, post: { max: 60, windowMs: 60_000 } };
+  // 新成员登记 30/小时/IP：重装或重配会换 id，10 太紧
+  const LIMITS = { register: { max: 30, windowMs: 3_600_000 }, createGroup: { max: 5, windowMs: 3_600_000 }, post: { max: 60, windowMs: 60_000 } };
   /** 记一次并判断是否超限（超限返回 retry-after 秒数，否则 null）。 */
   function rateLimited(name, ip) {
     const { max, windowMs } = LIMITS[name];
