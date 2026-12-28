@@ -233,7 +233,7 @@
 
   // 只用主题变量，不写死颜色；类名带 dsgc- 前缀避免和别的插件撞名
   const CSS = `
-.dsgc-root{box-sizing:border-box;display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden;padding-top:var(--dsh-frame-top-clearance, 0px);color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);font-size:14px;line-height:1.5}
+.dsgc-root{box-sizing:border-box;display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden;padding-top:var(--dsh-frame-top-clearance, 0px);color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);font-size:14px;line-height:1.5;position:relative}
 .dsgc-spacer{flex:1}
 .dsgc-header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;padding:10px 16px;border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1)}
 .dsgc-header h2{margin:0;font-size:16px;font-weight:600}
@@ -294,9 +294,8 @@
 .dsgc-candidate{display:flex;align-items:center;gap:8px;padding:6px 10px;border:0;border-radius:8px;background:none;text-align:left;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;cursor:pointer}
 .dsgc-candidate:hover,.dsgc-candidate:focus,.dsgc-candidate-active{background:var(--dsw-alias-bg-layer-2)}
 .dsgc-inputrow{display:flex;gap:8px;align-items:flex-end}
-.dsgc-input{flex:1;box-sizing:border-box;min-height:40px;max-height:160px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;resize:vertical}
+.dsgc-input{flex:1;box-sizing:border-box;min-height:40px;max-height:160px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;resize:vertical;border-color:var(--dsw-alias-border-l2)}
 .dsgc-input:focus,.dsgc-button:focus-visible,.dsgc-candidate:focus-visible,.dsgc-linkbtn:focus-visible,.dsgc-new:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
-.dsgc-input{border-color:var(--dsw-alias-border-l2)}
 .dsgc-button{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:38px;padding:0 16px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:inherit;font-weight:600;font-size:13px;cursor:pointer;transition:transform .1s,background .15s}
 .dsgc-button:active{transform:scale(.97)}
 select.dsgc-input{appearance:auto}
@@ -304,8 +303,6 @@ select.dsgc-input{appearance:auto}
 .dsgc-chip{display:inline-flex;align-items:center;gap:6px;margin:0 0 6px;padding:2px 4px 2px 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);font-size:12px;color:var(--dsw-alias-label-secondary)}
 .dsgc-invite-code{display:flex;align-items:center;justify-content:center;gap:12px}
 .dsgc-invite-code-text{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:28px;font-weight:700;letter-spacing:2px;padding:14px 20px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}
-.dsgc-invite-code .dsgc-button{height:40px;min-width:96px} /* 固定宽度：文字从「复制」变「已复制 ✓」时不挤动验证码框 */
-.dsgc-form .dsgc-hint{text-align:center;margin:10px 24px 0;font-size:12px;line-height:1.6}
 .dsgc-hint{margin:4px 0 0;font-size:12px;color:var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary))}
 .dsgc-grouplist{display:flex;flex-direction:column;flex:0 0 272px;min-width:0;border-right:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1)}
 .dsgc-grouplist-head{display:flex;flex-direction:column;gap:12px;padding:18px 16px 12px}
@@ -333,7 +330,6 @@ select.dsgc-input{appearance:auto}
 .dsgc-root .dsgc-menu .dsgc-menu-danger svg{color:inherit}
 .dsgc-root .dsgc-menu .dsgc-menu-sep{height:1px;margin:4px 6px;background:var(--dsw-alias-border-l1)}
 .dsgc-overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:var(--dsw-alias-bg-overlay);z-index:10}
-.dsgc-root{position:relative}
 .dsgc-dialog{box-sizing:border-box;width:min(520px,92%);padding:16px 20px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);box-shadow:none}
 .dsgc-dialog-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
 .dsgc-dialog-head h3{margin:0;font-size:15px;font-weight:600}

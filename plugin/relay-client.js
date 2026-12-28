@@ -86,7 +86,6 @@ export function humanMemberId(memberId) {
  * @param {string} options.token 群令牌
  * @param {string} options.memberId 本机 agent 成员 id
  * @param {string} options.displayName 默认昵称
- * @param {string} [options.role] 角色，给人看
  * @param {string} [options.humanName] 页面里“我”的显示名
  * @param {{id: string, nick?: string}[]} [options.groups] 本机加入的群（id + 可选昵称）；入群在每次连接时做（幂等）
  * @param {(level: string, ...args: unknown[]) => void} [options.log]
