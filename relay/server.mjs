@@ -472,6 +472,7 @@ export class Relay {
         if ((mem.installKey ?? this.state.members[mid]?.installKey) === key) {
           delete g.members[mid];
           if (g.owner === mid) g.owner = memberId;
+          this.#broadcastToGroup(g, 'member', { group: g.id, id: mid, online: false, removed: true, owner: g.owner });
           this.#systemMessage(g, `${mem.nick} 的旧身份已被同一台机器的新身份取代`);
         }
       }
@@ -527,7 +528,7 @@ export class Relay {
     const targets = [memberId, ...Object.entries(this.state.members).filter(([, m]) => m.kind === 'human' && m.owner === memberId).map(([hid]) => hid)];
     for (const t of targets) delete g.members[t];
     this.#commit();
-    const payload = { group: g.id, id: memberId, online: false, kicked: true, owner: g.owner };
+    const payload = { group: g.id, id: memberId, online: false, kicked: true, removed: true, owner: g.owner };
     this.#broadcastToGroup(g, 'member', payload);
     for (const t of targets) this.#sendTo(t, 'member', payload); // 被移出的人也要收到，好把群从本机配置里拿掉
     return { ok: true, group: this.groupView(g.id) };

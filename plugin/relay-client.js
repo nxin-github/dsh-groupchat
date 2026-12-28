@@ -388,6 +388,11 @@ export function createRelayClient(options) {
         break;
       case 'member':
         if (data?.kicked && data.id === memberId) onKicked?.(data.group);
+        if (data?.removed && data.id !== memberId) {
+          bucket(data.group).members.delete(data.id);
+          emitChange();
+          break;
+        }
         applyMember(data);
         break;
       case 'budget':

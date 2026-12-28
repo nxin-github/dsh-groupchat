@@ -134,6 +134,8 @@ export function apply(ctx, config) {
   // ---------- relay 连接（配置是 volatile 的，改了不重启插件，只重建连接） ----------
   /** 当前生效的 { settings, client, controller, dispatcher }；tools / 路由 / 提示词都从这里取 */
   let runtime = null;
+  /** groupId -> 上次向 relay 同步的时间 */
+  const lastGroupSyncAt = new Map();
   /** 值班状态上报的即时触发（由下面的 effect 赋值；reconnect 后立刻对账一次） */
   let dutyTick = () => {};
   /** 由插件恢复出来的值班会话 agent（按会话 id）；只在插件卸载时释放 */
@@ -571,6 +573,12 @@ export function apply(ctx, config) {
         fetch: async (request) => {
           const { client, settings, dispatcher } = rt();
           const requested = new URL(request.url).searchParams.get('group');
+          // 页面每 2 秒拉一次状态；这里最多每 5 秒向 relay 重新同步一次当前群，防止缓存漂移（如别处被移出的成员仍显示）
+          const syncKey = requested ?? settings.groups[0]?.id;
+          if (syncKey && Date.now() - (lastGroupSyncAt.get(syncKey) ?? 0) > 5_000) {
+            lastGroupSyncAt.set(syncKey, Date.now());
+            void client.refreshGroup(syncKey).catch(() => lastGroupSyncAt.delete(syncKey));
+          }
           const snap = client.snapshot();
           // 没指定群时取第一个已连上的群；指定了就按指定的（配置了但没连上的也原样返回，只是 joined=false）
           const joined = requested ? (snap.groups.some((g) => g.id === requested) ? requested : null) : snap.groups[0]?.id;

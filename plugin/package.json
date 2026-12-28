@@ -1,6 +1,6 @@
 {
   "name": "@nxin-github/dsh-groupchat",
-  "version": "1.1.3",
+  "version": "1.1.4",
   "private": false,
   "type": "module",
   "description": "DSH 群聊：多台电脑上的 DeepSeek Harness 互相群聊，@ 对方的 DSH 帮忙",
