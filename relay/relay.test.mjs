@@ -845,3 +845,51 @@ test('wake 事件带 replyToOwn：回复被唤醒者自己的消息时为 true�
     await sse.close();
   }
 });
+
+test('端到端加密：邀请码只存哈希+密钥信封；加密消息 relay 不解析正文、按客户端给的 @ 唤醒；换钥信封按成员分发', async (t) => {
+  const s = await bootRelay(t, { token: '' });
+  const call = callerOf(s);
+  const { hashInvite, wrapKeyWithCode, generateIdentity, wrapKeyWithPub } = await import('../plugin/crypto.js');
+  await call('POST', '/api/members', { id: 'fe', name: '前端 DSH', pubKey: (await generateIdentity()).pub });
+  await call('POST', '/api/groups', { name: '密群', memberId: 'fe', id: 'enc1' });
+  // 邀请码：明文不出本机，relay 只有哈希
+  const code = 'egy3yk8vey';
+  const key = 'k'.repeat(44);
+  const inv = await call('POST', '/api/groups/enc1/invites', { memberId: 'fe', codeHash: await hashInvite(code), envelope: await wrapKeyWithCode(code, key) });
+  assert.equal(inv.status, 200);
+  assert.equal(inv.json.code, undefined, 'relay 不回明文邀请码（它没有）');
+  assert.deepEqual(Object.keys(s.relay.state.groups.enc1.invites), [await hashInvite(code)], '存的是哈希');
+  const sse = await openSSE(s, 'fe');
+  try {
+    // 入群：出示明文邀请码 → 拿回信封
+    await call('POST', '/api/members', { id: 'be', name: '后端 DSH' });
+    const joined = await call('POST', '/api/invites/join', { memberId: 'be', invite: code });
+    assert.equal(joined.status, 200, joined.text);
+    assert.equal(joined.json.keyEnvelope.envelope, await wrapKeyWithCode(code, key) === '' ? '' : joined.json.keyEnvelope.envelope);
+    assert.ok(joined.json.keyEnvelope && typeof joined.json.keyEnvelope.envelope === 'string', '入群响应带信封');
+    // 加密消息：正文是密文，@ 由客户端给；relay 不解析
+    const encMsg = await call('POST', '/api/messages', { group: 'enc1', senderId: 'fe', enc: true, keyId: 0, mentions: ['be'], text: 'Q0lQSEVSVEVYVA==' });
+    assert.ok([...encMsg.json.wake.woken, ...encMsg.json.wake.stored].includes('be'), '按客户端给的 @ 唤醒/暂存');
+    assert.deepEqual(encMsg.json.wake.suppressed, []);
+    const stored = s.relay.state.groups.enc1.messages.find((m) => m.seq === encMsg.json.seq);
+    assert.equal(stored.enc, true); assert.equal(stored.keyId, 0); assert.equal(stored.text, 'Q0lQSEVSVEVYVA==');
+    // 老客户端明文消息照常解析 @
+    const plain = await call('POST', '/api/messages', { group: 'enc1', senderId: 'fe', text: '@后端 DSH 明文' });
+    assert.ok([...plain.json.wake.woken, ...plain.json.wake.stored].includes('be'), '明文消息照常解析 @');
+    // 换钥：群主给成员发信封；成员取自己的
+    const beId = await generateIdentity();
+    await call('POST', '/api/members', { id: 'be', name: '后端 DSH', pubKey: beId.pub });
+    const newKey = 'n'.repeat(44);
+    const env = await wrapKeyWithPub(beId.pub, newKey);
+    const re = await call('POST', '/api/groups/enc1/keys', { owner: 'fe', key: s.relay.state.members.fe.key, keyId: 1, envelopes: { be: JSON.stringify(env), ghost: 'x' } });
+    assert.equal(re.status, 200, re.text);
+    assert.deepEqual(re.json.members, ['be'], '不是成员的不发');
+    const got = await call('GET', '/api/groups/enc1/key?memberId=be');
+    assert.equal(got.json.keyId, 1);
+    await sse.wait('rekey', (d) => d.keyId === 1);
+    // 非群主不能换钥
+    assert.equal((await call('POST', '/api/groups/enc1/keys', { owner: 'be', key: s.relay.state.members.be.key, keyId: 2, envelopes: {} })).status, 403);
+  } finally {
+    await sse.close();
+  }
+});

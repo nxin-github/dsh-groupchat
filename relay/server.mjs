@@ -59,6 +59,7 @@ function randomKey() {
   // 注意：JS 里 1 << 32 等于 1（位移按 32 取模），必须用 2 ** 32；之前因此生成过全 0 的密钥
   return Array.from({ length: 6 }, () => randomInt(0, 2 ** 32).toString(16).padStart(8, '0')).join('');
 }
+const b64 = (buf) => Buffer.from(buf).toString('base64');
 function isLoopback(address) {
   return address === '127.0.0.1' || address === '::1' || address === '::ffff:127.0.0.1';
 }
@@ -289,7 +290,7 @@ export class Relay {
     if (!key || key !== m.key) throw new RelayError(403, '需要成员密钥（这个操作只有本人能做）');
   }
 
-  registerMember({ id, name, kind = 'agent', owner = undefined, installKey = undefined, key = undefined } = {}) {
+  registerMember({ id, name, kind = 'agent', owner = undefined, installKey = undefined, key = undefined, pubKey = undefined } = {}) {
     if (typeof id !== 'string' || !ID_PATTERN.test(id)) throw new RelayError(400, 'member id 只能是 1–64 位的字母、数字、. _ -');
     const cleanName = typeof name === 'string' ? name.trim() : '';
     if (!cleanName || cleanName.length > 64) throw new RelayError(400, '成员名必填，最多 64 个字符');
@@ -302,6 +303,7 @@ export class Relay {
     const provesKey = typeof key === 'string' && key && existing?.key === key;
     const effectiveInstall = existing?.installKey ?? (existing ? (provesKey ? cleanInstall : undefined) : cleanInstall);
     const member = { id, name: cleanName, kind, ...(kind === 'human' && owner ? { owner } : {}), ...(effectiveInstall ? { installKey: effectiveInstall } : {}) };
+    if (pubKey && typeof pubKey === 'object' && pubKey.kty === 'EC' && pubKey.crv === 'P-256') member.pubKey = pubKey; // 换钥时给它包信封用
     // 密钥：新成员首次登记时生成并只在这时返回一次（特权操作要带它，防止冒充 id）。
     // 例外：带同一安装键再登记 = 同一台机器丢了密钥（重装/清配置），重发给它
     let storedKey = existing?.key;
@@ -409,19 +411,31 @@ export class Relay {
    * 生成一个一次性邀请码（只有群里的人能生成）。默认 24 小时过期。
    * @returns {{code:string, expiresAt:number}}
    */
-  createInvite(groupId, { memberId, ttlMs } = {}) {
+  createInvite(groupId, { memberId, ttlMs, codeHash, envelope } = {}) {
     const g = this.#group(groupId);
     this.#member(memberId);
     if (!g.members[memberId]) throw new RelayError(403, `只有群「${groupId}」的成员才能生成邀请码`);
     const now0 = Date.now();
     if (Object.values(g.invites ?? {}).filter((v) => !v.usedBy && v.expiresAt > now0).length >= this.maxPendingInvites) throw new RelayError(429, `这个群未用的邀请码已有 ${this.maxPendingInvites} 个，先用掉或作废再生成`);
-    const code = Array.from({ length: 10 }, () => INVITE_ALPHABET[randomInt(INVITE_ALPHABET.length)]).join('');
+    // 新客户端自己生成邀请码，只把哈希交来（relay 见不到明文）；并可附上用邀请码包好的群密钥信封
+    const hash = typeof codeHash === 'string' && /^[A-Za-z0-9+/=]{32,64}$/.test(codeHash) ? codeHash : null;
+    const code = hash ?? Array.from({ length: 10 }, () => INVITE_ALPHABET[randomInt(INVITE_ALPHABET.length)]).join('');
     g.invites ??= {};
     const expiresAt = Date.now() + (Number.isFinite(ttlMs) ? Math.max(60_000, Math.min(ttlMs, 7 * 86_400_000)) : 86_400_000);
-    g.invites[code] = { createdBy: memberId, createdAt: Date.now(), expiresAt, usedBy: null };
+    g.invites[code] = { createdBy: memberId, createdAt: Date.now(), expiresAt, usedBy: null, hashed: !!hash, ...(typeof envelope === 'string' && envelope.length < 4096 ? { envelope } : {}) };
     this.#commit();
-    return { code, expiresAt };
+    return { ...(hash ? {} : { code }), expiresAt };
   }
+
+  /** 按明文邀请码找到存储键（新客户端存的是哈希；老客户端存明文）。 */
+  async #inviteKey(g, code) {
+    if (typeof code !== 'string' || !code) return undefined;
+    const h = b64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`dsh-groupchat-invite:${code}`)));
+    if (g.invites?.[h]) return h;
+    return g.invites?.[code] ? code : undefined;
+  }
+
+  async inviteKeyFor(groupId, code) { return this.state.groups[groupId] ? this.#inviteKey(this.state.groups[groupId], code) : undefined; }
 
   /** 列出这个群还没用掉的邀请码（只有成员能看）。 */
   listInvites(groupId, memberId) {
@@ -430,27 +444,32 @@ export class Relay {
     const now = Date.now();
     return Object.entries(g.invites ?? {})
       .filter(([, v]) => !v.usedBy && v.expiresAt > now)
-      .map(([code, v]) => ({ code, createdAt: v.createdAt, expiresAt: v.expiresAt, createdBy: v.createdBy }))
+      .map(([code, v]) => ({ code: v.hashed ? '(加密)' : code, createdAt: v.createdAt, expiresAt: v.expiresAt, createdBy: v.createdBy }))
       .sort((a, b) => b.createdAt - a.createdAt);
   }
 
   /** 作废一个邀请码（成员都能作废）。 */
-  revokeInvite(groupId, memberId, code) {
+  async revokeInvite(groupId, memberId, code) {
     const g = this.#group(groupId);
     if (!g.members[memberId]) throw new RelayError(403, '只有群成员才能作废邀请码');
-    if (!g.invites?.[code]) throw new RelayError(404, '邀请码不存在或已失效');
-    delete g.invites[code];
+    const key = (await this.#inviteKey(g, code)) ?? code;
+    if (!g.invites?.[key]) throw new RelayError(404, '邀请码不存在或已失效');
+    delete g.invites[key];
     this.#commit();
     return { ok: true };
   }
 
   /** 凭邀请码找到群并加入（不用群 id）。邀请码无效 → 404，调用方计入失败限速。 */
-  joinByInvite({ memberId, nick, invite, about, installKey } = {}) {
+  async joinByInvite({ memberId, nick, invite, about, installKey } = {}) {
     const code = typeof invite === 'string' ? invite.trim() : '';
     this.#member(memberId);
     for (const g of Object.values(this.state.groups)) {
-      const inv = g.invites?.[code];
-      if (inv && !inv.usedBy && inv.expiresAt > Date.now()) return { group: this.joinGroup(g.id, { memberId, nick, invite: code, about, installKey }), groupId: g.id };
+      const key = await this.#inviteKey(g, code);
+      const inv = key ? g.invites[key] : undefined;
+      if (inv && !inv.usedBy && inv.expiresAt > Date.now()) {
+        const group = this.joinGroup(g.id, { memberId, nick, invite: key, about, installKey });
+        return { group, groupId: g.id, ...(inv.envelope ? { keyEnvelope: { keyId: g.keyEnvelopes?.keyId ?? 0, envelope: inv.envelope } } : {}) };
+      }
     }
     throw new RelayError(404, '邀请码无效、已使用或已过期');
   }
@@ -521,6 +540,28 @@ export class Relay {
     return { ok: true, owner: g.owner };
   }
 
+  /** 群主换钥后分发：给每个留下的 agent 成员一个用它公钥包好的信封。 */
+  setKeyEnvelopes(groupId, { owner, key, keyId, envelopes } = {}) {
+    const g = this.#group(groupId);
+    this.assertMemberKey(owner, key);
+    if (g.owner !== owner) throw new RelayError(403, '只有群主能分发群密钥');
+    if (!Number.isSafeInteger(keyId) || !envelopes || typeof envelopes !== 'object') throw new RelayError(400, 'keyId / envelopes 不合法');
+    const clean = {};
+    for (const [mid, env] of Object.entries(envelopes)) if (g.members[mid] && typeof env === 'string' && env.length < 4096) clean[mid] = env;
+    g.keyEnvelopes = { keyId, envelopes: clean };
+    this.#commit();
+    this.#broadcastToGroup(g, 'rekey', { group: g.id, keyId });
+    return { ok: true, keyId, members: Object.keys(clean) };
+  }
+
+  /** 成员取自己那个信封（没有就 null）。 */
+  keyEnvelopeFor(groupId, memberId) {
+    const g = this.#group(groupId);
+    if (!g.members[memberId]) throw new RelayError(403, '只有群成员能取群密钥');
+    const env = g.keyEnvelopes?.envelopes?.[memberId];
+    return env ? { keyId: g.keyEnvelopes.keyId, envelope: env } : null;
+  }
+
   /** 群主移出别人。要带群主的密钥；不能移出自己。 */
   kickMember(groupId, { owner, key, memberId } = {}) {
     const g = this.#group(groupId);
@@ -549,7 +590,7 @@ export class Relay {
       owner: g.owner ?? null,
       members: Object.keys(g.members).map((mid) => {
         const m = this.state.members[mid];
-        return { id: mid, nick: g.members[mid].nick, kind: m?.kind ?? 'agent', online: this.isPresent(g.id, mid), dutyLive: this.isOnDuty(g.id, mid), cursor: g.cursor[mid] ?? 0, owner: mid === g.owner, ...(g.members[mid].about ? { about: g.members[mid].about } : {}) };
+        return { id: mid, nick: g.members[mid].nick, kind: m?.kind ?? 'agent', online: this.isPresent(g.id, mid), dutyLive: this.isOnDuty(g.id, mid), cursor: g.cursor[mid] ?? 0, owner: mid === g.owner, ...(m?.pubKey ? { pubKey: m.pubKey } : {}), ...(g.members[mid].about ? { about: g.members[mid].about } : {}) };
       }),
     };
   }
@@ -656,7 +697,7 @@ export class Relay {
     if (cur.count > this.maxMessagesPerDay) throw new RelayError(429, `今日发消息已达上限（${this.maxMessagesPerDay} 条），明天再来`);
   }
 
-  postMessage({ group, senderId, text, replyTo = null, clientId = null } = {}) {
+  postMessage({ group, senderId, text, replyTo = null, clientId = null, enc = false, keyId = null, mentions: givenMentions = null } = {}) {
     const g = this.#group(group);
     const sender = this.#member(senderId);
     if (!g.members[senderId]) throw new RelayError(400, `成员 ${senderId} 不在群 ${g.id} 里`);
@@ -686,7 +727,10 @@ export class Relay {
     const id = `m${seq}`;
     const threadId = parent ? parent.threadId : id;
     this.#thread(g, threadId);
-    const mentions = this.#parseMentions(g, clean, senderId);
+    // 加密消息：relay 看不懂正文，@ 了谁由发送方给出（只认群里的 agent 成员）
+    const mentions = enc && Array.isArray(givenMentions)
+      ? [...new Set(givenMentions.filter((id) => id !== senderId && g.members[id] && (this.state.members[id]?.kind ?? 'agent') === 'agent'))]
+      : this.#parseMentions(g, clean, senderId);
     // 回复一条消息 = 隐式 @ 它的作者：提问的 agent 能收到回答。只对 agent 作者生效，且和显式 @ 走同一套预算（防互刷）
     if (sender.kind === 'agent' && parent && parent.senderId !== senderId && !mentions.includes(parent.senderId) && g.members[parent.senderId] && (this.state.members[parent.senderId]?.kind ?? 'agent') === 'agent') mentions.push(parent.senderId);
     const msg = {
@@ -702,6 +746,7 @@ export class Relay {
       text: clean,
       mentions,
       system: false,
+      ...(enc ? { enc: true, keyId: Number.isSafeInteger(keyId) ? keyId : 0 } : {}),
       createdAt: Date.now(),
     };
     g.messages.push(msg);
@@ -916,6 +961,8 @@ function wakePayloadOf(g, target, msg) {
     id: msg.id,
     threadId: msg.threadId,
     replyTo: msg.replyTo,
+    enc: !!msg.enc,
+    keyId: msg.enc ? msg.keyId : undefined,
     replyToOwn: msg.replyToSender != null && msg.replyToSender === target.id, // 这条是对被唤醒者自己消息的回复
     fromId: msg.senderId,
     fromName: msg.senderName,
@@ -987,7 +1034,7 @@ const GROUP_PATH = /^\/api\/groups\/([^/]+)$/;
 function isKnownPath(p) {
   return ['/api/health', '/api/stats', '/api/groups', '/api/invites/join', '/api/members', '/api/messages', '/api/stream'].includes(p)
     || GROUP_PATH.test(p)
-    || /^\/api\/groups\/[^/]+\/(members|messages|invites)(\/[^/]+)?$/.test(p)
+    || /^\/api\/groups\/[^/]+\/(members|messages|invites|keys?)(\/[^/]+)?$/.test(p)
     || /^\/api\/members\/[^/]+\/(ack|pong)$/.test(p);
 }
 
@@ -1164,7 +1211,7 @@ async function handleRequest(req, res, ctx) {
         const retry = rateLimited('register', req.socket.remoteAddress ?? '?');
         if (retry) { res.setHeader('retry-after', String(retry)); respondJson(res, 429, { error: 'too many new members from this address' }); return; }
       }
-      const member = relay.registerMember({ id: needString(body, 'id'), name: needString(body, 'name', '成员名'), ...(body.kind ? { kind: body.kind } : {}), installKey: body.installKey, key: body.key, ...(body.owner ? { owner: body.owner } : {}) });
+      const member = relay.registerMember({ id: needString(body, 'id'), name: needString(body, 'name', '成员名'), ...(body.kind ? { kind: body.kind } : {}), installKey: body.installKey, key: body.key, pubKey: body.pubKey, ...(body.owner ? { owner: body.owner } : {}) });
       const issued = relay.takeIssuedKey();
       respondJson(res, 200, { ok: true, member, ...(issued ? { key: issued } : {}) });
       return;
@@ -1209,6 +1256,7 @@ async function handleRequest(req, res, ctx) {
       if (req.method === 'POST' && !target) {
         const body = await readJson(req, maxBodyBytes);
         if (body.installKey) body.installKey = String(body.installKey);
+        if (typeof body.invite === 'string') body.invite = (await relay.inviteKeyFor(groupId, body.invite)) ?? body.invite;
         if (!relay.state.groups[groupId] || (relay.inviteOnly && !relay.state.groups[groupId].members[needString(body, 'memberId')] && !relay.state.groups[groupId].invites?.[String(body.invite ?? '').trim()])) {
           // 枚举群 id 的防线：入群失败按来源 IP 限速（每分钟 5 次）
           const ip = req.socket.remoteAddress ?? '?';
@@ -1239,7 +1287,7 @@ async function handleRequest(req, res, ctx) {
     if (req.method === 'POST' && p === '/api/invites/join') {
       const body = await readJson(req, maxBodyBytes);
       try {
-        respondJson(res, 200, { ok: true, ...relay.joinByInvite({ memberId: needString(body, 'memberId'), ...(body.nick !== undefined ? { nick: body.nick } : {}), ...(body.about !== undefined ? { about: String(body.about) } : {}), invite: body.invite, installKey: body.installKey }) });
+        respondJson(res, 200, { ok: true, ...await relay.joinByInvite({ memberId: needString(body, 'memberId'), ...(body.nick !== undefined ? { nick: body.nick } : {}), ...(body.about !== undefined ? { about: String(body.about) } : {}), invite: body.invite, installKey: body.installKey }) });
       } catch (err) {
         // 猜邀请码：计入来源 IP 的失败限速
         const ip = req.socket.remoteAddress ?? '?';
@@ -1258,6 +1306,18 @@ async function handleRequest(req, res, ctx) {
       return;
     }
 
+    // 群密钥信封：成员取自己的；群主换钥后分发
+    const keyMatch = p.match(/^\/api\/groups\/([^/]+)\/(key|keys)$/);
+    if (keyMatch) {
+      const gid = decodeURIComponent(keyMatch[1]);
+      if (keyMatch[2] === 'key' && req.method === 'GET') { respondJson(res, 200, { ok: true, ...(relay.keyEnvelopeFor(gid, url.searchParams.get('memberId') ?? '') ?? {}) }); return; }
+      if (keyMatch[2] === 'keys' && req.method === 'POST') {
+        const body = await readJson(req, maxBodyBytes);
+        respondJson(res, 200, relay.setKeyEnvelopes(gid, { owner: String(body?.owner ?? ''), key: String(body?.key ?? ''), keyId: Number(body?.keyId), envelopes: body?.envelopes }));
+        return;
+      }
+    }
+
     // 邀请码：生成 / 列出 / 作废
     const invitesMatch = p.match(/^\/api\/groups\/([^/]+)\/invites(?:\/([^/]+))?$/);
     if (invitesMatch) {
@@ -1265,7 +1325,7 @@ async function handleRequest(req, res, ctx) {
       const code = invitesMatch[2] ? decodeURIComponent(invitesMatch[2]) : undefined;
       if (req.method === 'POST' && !code) {
         const body = await readJson(req, maxBodyBytes);
-        respondJson(res, 200, relay.createInvite(groupId, { memberId: needString(body, 'memberId'), ...(body.ttlMs !== undefined ? { ttlMs: Number(body.ttlMs) } : {}) }));
+        respondJson(res, 200, relay.createInvite(groupId, { memberId: needString(body, 'memberId'), ...(body.ttlMs !== undefined ? { ttlMs: Number(body.ttlMs) } : {}), ...(body.codeHash ? { codeHash: String(body.codeHash) } : {}), ...(body.envelope ? { envelope: String(body.envelope) } : {}) }));
         return;
       }
       if (req.method === 'GET' && !code) {
@@ -1274,7 +1334,7 @@ async function handleRequest(req, res, ctx) {
       }
       if (req.method === 'DELETE' && code) {
         const body = await readJson(req, maxBodyBytes);
-        respondJson(res, 200, relay.revokeInvite(groupId, needString(body, 'memberId'), code));
+        respondJson(res, 200, await relay.revokeInvite(groupId, needString(body, 'memberId'), code));
         return;
       }
     }
@@ -1306,7 +1366,7 @@ async function handleRequest(req, res, ctx) {
         if (retry) { res.setHeader('retry-after', String(retry)); respondJson(res, 429, { error: 'too many messages from this address' }); return; }
       }
       const body = await readJson(req, maxBodyBytes);
-      respondJson(res, 200, relay.postMessage({ group: needString(body, 'group', '群 id'), senderId: needString(body, 'senderId'), text: body.text, ...(body.replyTo !== undefined && body.replyTo !== null ? { replyTo: body.replyTo } : {}), ...(body.clientId !== undefined && body.clientId !== null ? { clientId: body.clientId } : {}) }));
+      respondJson(res, 200, relay.postMessage({ group: needString(body, 'group', '群 id'), senderId: needString(body, 'senderId'), enc: body.enc === true, keyId: body.keyId, mentions: body.mentions, text: body.text, ...(body.replyTo !== undefined && body.replyTo !== null ? { replyTo: body.replyTo } : {}), ...(body.clientId !== undefined && body.clientId !== null ? { clientId: body.clientId } : {}) }));
       return;
     }
 

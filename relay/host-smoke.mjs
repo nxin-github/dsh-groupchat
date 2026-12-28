@@ -284,7 +284,7 @@ await check('邀请码路由：生成 / 列出 / 作废；带邀请码入群', a
   assert.match(made.code, /^[a-z2-9]{10}$/);
   const listRes = await routes.get('/api/dsh-groupchat/invites').fetch(new Request('http://x/api/dsh-groupchat/invites?group=g1'));
   const list = await listRes.json();
-  assert.deepEqual(list.invites?.map((i) => i.code), [made.code], JSON.stringify(list) + ' ' + listRes.status);
+  assert.deepEqual(list.invites?.map((i) => i.code), ['(加密)'], 'relay 只存哈希，列表里看不到明文：' + JSON.stringify(list));
   assert.equal((await post('/api/dsh-groupchat/revoke-invite', { group: 'g1', code: made.code })).status, 200);
   assert.deepEqual((await (await routes.get('/api/dsh-groupchat/invites').fetch(new Request('http://x/api/dsh-groupchat/invites?group=g1'))).json()).invites, []);
   // 只凭邀请码入群（不带 groupId）：relay 带令牌时不要求邀请码，但邀请码仍有效 → 加入成功
@@ -467,6 +467,65 @@ await check('页面改不了配置的 profile（没有 configEditor）：建群�
   }
 });
 
+await check('端到端加密：建群生成本地密钥；邀请码 relay 只存哈希+信封；消息在 relay 上是密文、本机工具读出明文；另一台机器入群后靠换钥拿到密钥并能读明文', async () => {
+  // 另一台机器 B：带自己的持久化存储
+  const mkStorage = () => { const t = { identity: {}, groups: {} }; let unit = null; const kv = { open: async () => (unit ??= { loadAll: async () => ({ tables: structuredClone(t), global: undefined }), putRecord: async (tab, k, v) => { t[tab][k] = structuredClone(v); }, deleteRecord: async (tab, k) => { delete t[tab][k]; }, setGlobal: async () => {}, close: async () => {} }) }; return { storage: { backend: { names: () => ['json'], get: () => ({ kv }) } }, tables: t }; };
+  const bTools = new Map(); let bTables = null;
+  const B = (() => { const st = mkStorage(); bTables = st.tables; const disposers = []; const c = { fiber: FIBER, entry: { id: 'include:dsh-groupchat' }, on: () => () => {}, effect(fn) { const d = fn(); if (typeof d === 'function') disposers.push(d); }, tools: { register: (tool) => { bTools.set(tool.name, tool); return () => {}; } }, systemPrompt: { section: () => () => {} }, connection: { fetch: { register: () => async () => {} } }, agents: { get: () => undefined, resume: async () => { throw new Error('no'); } }, get: (k) => (k === 'configEditor' ? { edit: async (_e, fn) => { fn({}); return true; } } : k === 'storage' ? st.storage : undefined) }; return { c, disposers, stop: () => disposers.forEach((d) => d()) }; })();
+  // B 先登记（拿公钥），入群要等群建好
+  plugin.apply(B.c, { relayUrl: srv.url, token: 'test-token', displayName: '加密乙', groups: [] });
+  await until(async () => [...Object.values(srv.relay.state.members)].some((m) => m.name === '加密乙' && m.pubKey), 'B 登记并带公钥');
+  const bId = [...Object.entries(srv.relay.state.members)].find(([, m]) => m.name === '加密乙')[0];
+  // A（本机，群主）建群 → 本地生成群密钥
+  const made = await (await routes.get('/api/dsh-groupchat/groups').fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ name: '密群', sessionId: DUTY1 }) }))).json();
+  assert.equal(made.ok, true, JSON.stringify(made));
+  const G = made.group.id;
+  await settled();
+  // 邀请码：relay 只存哈希 + 信封
+  const inv = await (await routes.get('/api/dsh-groupchat/invite').fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ group: G }) }))).json();
+  assert.match(inv.code, /^[a-z2-9]{10}$/, JSON.stringify(inv));
+  const invRec = Object.values(srv.relay.state.groups[G].invites)[0];
+  assert.ok(invRec.hashed && invRec.envelope, 'relay 存的是哈希 + 信封');
+  // 页面以本机“人”成员发消息；冒烟里人成员不是自动入群的，这里显式加入
+  srv.relay.joinGroup(G, { memberId: srv.relay.state.members.fe?.owner ? 'fe.user' : 'fe.user', founder: true });
+  // A 发消息：relay 上是密文，@ 由本机算出
+  const postRes = await routes.get('/api/dsh-groupchat/message').fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ group: G, text: '**加粗** 机密内容' }) }));
+  const posted = await postRes.json();
+  assert.equal(postRes.status, 200, JSON.stringify(posted));
+  const stored = srv.relay.state.groups[G].messages.find((m) => m.seq === posted.seq);
+  assert.equal(stored.enc, true, 'relay 上是密文');
+  assert.ok(!String(stored.text).includes('机密'), 'relay 看不到明文');
+  const read = await tools.get('group_read').execute({ group: G, limit: 10 }, {});
+  assert.match(String(read.text), /机密内容/, '本机工具读到明文');
+  // B 重启并配置这个群 → 入群（token 模式不用邀请码）
+  B.stop();
+  plugin.apply(B.c, { relayUrl: srv.url, token: 'test-token', displayName: '加密乙', groups: [{ id: G, sessionId: DUTY2 }] });
+  await until(async () => srv.relay.state.groups[G].members[bId], 'B 入群');
+  // B 还没有密钥：群主踢一个假成员触发换钥 → 给 B 发公钥包的信封
+  const bGroupText = () => [...Object.values(srv.relay.state.members)].length; // 占位，真正验证在下一行
+  srv.relay.registerMember({ id: 'ghost', name: '幽灵' });
+  srv.relay.joinGroup(G, { memberId: 'ghost', nick: '幽灵' });
+  const kick = await routes.get('/api/dsh-groupchat/kick').fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ group: G, member: 'ghost' }) }));
+  assert.equal(kick.status, 200, await kick.text());
+  await until(async () => srv.relay.state.groups[G].keyEnvelopes?.envelopes?.[bId], '换钥信封发给 B');
+  assert.equal(srv.relay.state.groups[G].keyEnvelopes.keyId, 1);
+  // 换钥后 A 再发一条（用新密钥）→ B 已拿到新密钥，能读成明文；旧密钥的那条 B 仍读不到
+  await until(async () => Object.keys(bTables.groups[G]?.keys ?? {}).includes('1'), 'B 收到并保存了新密钥');
+  const post2 = await (await routes.get('/api/dsh-groupchat/message').fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ group: G, text: '换钥后的新消息' }) }))).json();
+  const sse2 = await (async () => { const ctrl = new AbortController(); return ctrl; })();
+  void sse2;
+  await until(async () => srv.relay.state.groups[G].messages.find((m) => m.seq === post2.seq)?.keyId === 1, '新消息用新密钥');
+  // B 通过自己的 group_read 工具读（它的工具在 fakeCtx.tools.register 里）
+  const bRead = bTools.get('group_read');
+  const read2 = await bRead.execute({ group: G, limit: 10 }, {});
+  assert.match(String(read2.text), /换钥后的新消息/, 'B 用新密钥读到明文：' + String(read2.text).slice(0, 200));
+  assert.doesNotMatch(String(read2.text), /机密内容/, '换钥前的那条 B 没有 0 号密钥，读不到');
+  void bGroupText;
+  B.stop();
+  liveConfig.groups = liveConfig.groups.filter((g) => g.id !== G);
+  emit('loader/volatile-update');
+  await settled();
+});
 await check('值班会话没开着但没归档：被 @ 时自动恢复它、投递并回帖；期间显示在值班', async () => {
   await settled();
   duty[DUTY1].agentless = true; // 没开着，但可恢复

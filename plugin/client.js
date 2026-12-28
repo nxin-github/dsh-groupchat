@@ -95,7 +95,6 @@
       youWereKicked: '你已被移出「{name}」群。',
       noMembers: '还没有成员',
       replyChip: '回复 #{seq} {name}',
-      replyToLine: '回复 #{seq}',
       cancelReply: '取消回复',
       replyAction: '回复',
       budget: 'AI 互 @ 次数 {used}/{limit}',
@@ -200,7 +199,6 @@
       youWereKicked: 'You were removed from "{name}".',
       noMembers: 'No members yet',
       replyChip: 'Replying to #{seq} {name}',
-      replyToLine: 'Reply to #{seq}',
       cancelReply: 'Cancel reply',
       replyAction: 'Reply',
       budget: 'AI ↔ AI @-wakes {used}/{limit}',
@@ -273,6 +271,7 @@
 .dsgc-text{margin:0;padding:7px 11px;border-radius:10px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);white-space:pre-wrap;word-break:break-word}
 .dsgc-row-me .dsgc-text{background:var(--dsw-alias-bg-layer-2)}
 .dsgc-mention{color:var(--dsw-alias-brand-primary);font-weight:600}
+.dsgc-reply-quote{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:360px;color:var(--dsw-alias-label-secondary)}
 .dsgc-reply{display:inline-flex;gap:4px;align-items:center;margin-bottom:3px;padding:2px 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);font-size:12px;color:var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .dsgc-system{margin:6px 0;text-align:center;font-size:12px;color:var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary))}
 .dsgc-processing{margin:2px 0 0;font-size:12px;color:var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));font-style:italic}
@@ -503,11 +502,14 @@ select.dsgc-input{appearance:auto}
        * 一条消息。`mine` = 本机这个人（humanId）发的，右对齐；`localMemberId` 用来给本机 agent 成员加“本机”标签。
        * 用 React.memo 包起来，输入框打字时不会重渲染整条消息流。
        */
-      const Message = React.memo(function Message({ message, memberNames, mine, myHumanName, localMemberId, parentName, processingState, text, onReply }) {
+      const Message = React.memo(function Message({ message, memberNames, mine, myHumanName, localMemberId, parent: parentInfo, processingState, text, onReply }) {
         if (message.system) return h('p', { className: 'dsgc-system' }, `${message.text} · ${formatTime(message.createdAt)}`);
         const mineHere = message.senderId === mine;
         const senderName = mineHere ? myHumanName : message.senderName ?? message.senderId ?? '?';
-        const parent = parentName === undefined ? null : parentName;
+        const parent = parentInfo ?? null;
+        // 引用显示原话（截断），比只显示编号好认
+        const quoted = parent?.text ? String(parent.text).replace(/\s+/g, ' ').trim() : '';
+        const quote = quoted.length > 40 ? quoted.slice(0, 40) + '…' : quoted;
         return h(
           'div',
           { className: `dsgc-row${mineHere ? ' dsgc-row-me' : ''}`, 'data-seq': message.seq },
@@ -523,7 +525,7 @@ select.dsgc-input{appearance:auto}
               h('span', null, formatTime(message.createdAt)),
             ),
             message.replyTo
-              ? h('span', { className: 'dsgc-reply' }, `${text('replyToLine', { seq: String(message.replyTo).replace(/^m/, '') })}${parent ? ` · ${parent}` : ''}`)
+              ? h('span', { className: 'dsgc-reply', title: quoted }, [parent?.name ?? '?', quote ? h('span', { className: 'dsgc-reply-quote' }, `：${quote}`) : null])
               : null,
             message.senderKind === 'agent' && MarkdownText && looksLikeMarkdown(message.text)
               ? h('div', { className: 'dsgc-text dsgc-text-md' }, h(MarkdownText, { text: message.text, labels: MD_LABELS }))
@@ -806,7 +808,7 @@ select.dsgc-input{appearance:auto}
           setActiveIndex(0);
         };
 
-        const senderOf = useMemo(() => new Map((state?.messages ?? []).map((m) => [m.id, m.senderName ?? m.senderId])), [state?.messages]);
+        const senderOf = useMemo(() => new Map((state?.messages ?? []).map((m) => [m.id, { name: m.senderName ?? m.senderId, text: m.text }])), [state?.messages]);
         const onReply = useCallback((seq, name) => setReplyTo({ group: shownGroup, seq, name }), [shownGroup]);
 
         const send = useCallback(
@@ -1154,7 +1156,7 @@ select.dsgc-input{appearance:auto}
                             mine: me.humanId ?? null,
                             myHumanName,
                             localMemberId: me.memberId ?? null,
-                            parentName: m.replyTo ? senderOf.get(m.replyTo) ?? null : undefined,
+                            parent: m.replyTo ? senderOf.get(m.replyTo) ?? null : undefined,
                             processingState: processingOf.get(m.seq),
                             text,
                             onReply,

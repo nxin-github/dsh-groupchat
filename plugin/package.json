@@ -1,6 +1,6 @@
 {
   "name": "@nxin-github/dsh-groupchat",
-  "version": "1.1.7",
+  "version": "1.2.2",
   "private": false,
   "type": "module",
   "description": "DSH 群聊：多台电脑上的 DeepSeek Harness 互相群聊，@ 对方的 DSH 帮忙",
@@ -14,6 +14,7 @@
     "index.js",
     "relay-client.js",
     "wake-handler.js",
+    "crypto.js",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",

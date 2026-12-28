@@ -242,8 +242,8 @@ await check('locale：zh/en 都是扁平字符串字典、键一致', () => {
     assert.match(textOf(rows[1]), /后端 DSH\d\d:\d\d@我的 DSH 登录接口 500/);
     assert.equal(findAll(rows[1], (n) => n.type === 'span' && n.props.className === 'dsgc-mention').length, 1);
     assert.match(textOf(rows[1]), /本机值班会话处理中…/);
-    assert.match(textOf(rows[2]), /回复 #2 · 后端 DSH/);
-    assert.match(textOf(rows[2]), /我的 DSH本机\d\d:\d\d回复 #2 · 后端 DSH修好了/, '本机 agent 成员带「本机」小字：' + JSON.stringify(textOf(rows[2])));
+    assert.match(textOf(rows[2]), /后端 DSH：@我的 DSH 登录接口 500，帮看下/, '引用里显示原话');
+    assert.match(textOf(rows[2]), /我的 DSH本机\d\d:\d\d后端 DSH：@我的 DSH 登录接口 500，帮看下修好了/, '本机 agent 成员带「本机」小字：' + JSON.stringify(textOf(rows[2])));
     const side = textOf(findAll(tree, (n) => n.type === 'aside')[0]);
     assert.match(side, /成员（2）/);
     assert.match(side, /我我的 DSH本机(?!在线)/);

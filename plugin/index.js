@@ -14,6 +14,7 @@
 
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
+import { randomKeyBytes, encrypt, decrypt, wrapKeyWithCode, unwrapKeyWithCode, generateIdentity, wrapKeyWithPub, unwrapKeyWithPriv } from './crypto.js';
 import z from '@deepseek-ai/schemastery';
 import {
   DEFAULT_READ_LIMIT,
@@ -176,15 +177,65 @@ export function apply(ctx, config) {
     for (const name of storage.backend.names()) {
       const kv = storage.backend.get(name)?.kv;
       if (!kv) continue;
-      const unit = await kv.open({ name: 'dsh-groupchat-identity', version: 1, tables: ['identity'], hasGlobal: false });
+      const unit = await kv.open({ name: 'dsh-groupchat-identity', version: 2, tables: ['identity', 'groups'], hasGlobal: false, compatibleVersions: [1] });
       return {
         async read() { return (await unit.loadAll()).tables?.identity?.me ?? null; },
         put: (rec) => unit.putRecord('identity', 'me', rec),
+        async readGroups() { return (await unit.loadAll()).tables?.groups ?? {}; },
+        putGroup: (id, rec) => unit.putRecord('groups', id, rec),
+        deleteGroup: (id) => unit.deleteRecord('groups', id),
       };
     }
     return null;
   }
 
+  /** 群密钥：groupId -> { keys: { [keyId]: base64 }, current: keyId }。存在持久化存储里，和身份一起。 */
+  const groupKeys = new Map();
+  function saveGroupKey(groupId) {
+    const rec = groupKeys.get(groupId);
+    if (identityStore && rec) void identityStore.putGroup(groupId, rec).catch((err) => log('warn', `dsh-groupchat: 保存群密钥失败：${err?.message ?? err}`));
+  }
+  /** 确保某个群有密钥；建群时生成 0 号密钥。 */
+  async function ensureGroupKey(groupId) {
+    if (groupKeys.has(groupId)) return groupKeys.get(groupId);
+    const rec = { keys: { 0: await randomKeyBytes() }, current: 0 };
+    groupKeys.set(groupId, rec);
+    saveGroupKey(groupId);
+    return rec;
+  }
+  function dropGroupKey(groupId) {
+    groupKeys.delete(groupId);
+    if (identityStore) void identityStore.deleteGroup(groupId).catch(() => {});
+  }
+  /** 换钥：生成新密钥，给留下来的成员用公钥包信封，发到 relay。只有群主做。 */
+  async function rekeyGroup(groupId) {
+    const { client, settings } = rt();
+    const rec = await ensureGroupKey(groupId);
+    const keyId = rec.current + 1;
+    const keyBytes = await randomKeyBytes();
+    const envelopes = {};
+    for (const m of client.groupSnapshot(groupId).members) {
+      if (m.kind === 'human' || m.id === settings.memberId || !m.pubKey) continue;
+      envelopes[m.id] = JSON.stringify(await wrapKeyWithPub(m.pubKey, keyBytes));
+    }
+    rec.keys[keyId] = keyBytes;
+    rec.current = keyId;
+    saveGroupKey(groupId);
+    await client.setKeyEnvelopes(groupId, { keyId, envelopes });
+    log('info', `dsh-groupchat: 群 ${groupId} 已换钥（keyId ${keyId}），发给 ${Object.keys(envelopes).length} 个成员`);
+  }
+  /** 收到群密钥信封：入群时是邀请码包的（带 code），换钥时是自己公钥包的。 */
+  async function onKeyEnvelope(groupId, { keyId, envelope }, code) {
+    let keyBytes;
+    if (code) keyBytes = await unwrapKeyWithCode(code, envelope);
+    else if (identity?.keypair) keyBytes = await unwrapKeyWithPriv(identity.keypair.priv, JSON.parse(envelope));
+    else throw new Error('没有身份密钥，解不开换钥信封');
+    const rec = groupKeys.get(groupId) ?? { keys: {}, current: 0 };
+    rec.keys[keyId] = keyBytes;
+    rec.current = Math.max(rec.current ?? 0, keyId);
+    groupKeys.set(groupId, rec);
+    saveGroupKey(groupId);
+  }
   function saveIdentity() {
     if (identityStore && identity) void identityStore.put(identity).catch((err) => log('warn', `dsh-groupchat: 保存身份失败：${err?.message ?? err}`));
   }
@@ -201,12 +252,14 @@ export function apply(ctx, config) {
     }
     if (settings.memberId) {
       identity = { memberId: settings.memberId, memberKey: settings.memberKey || '', installId: randomHex(16) };
+      void generateIdentity().then((kp) => { identity.keypair = kp; saveIdentity(); });
       saveIdentity();
       return settings;
     }
     const generated = `dsh-${Array.from(crypto.getRandomValues(new Uint8Array(3))).map((b) => b.toString(16).padStart(2, '0')).join('')}`;
     log('info', `dsh-groupchat: 未配置 memberId，自动生成为 ${generated}（已写回配置）`);
     identity = { memberId: generated, memberKey: '', installId: randomHex(16) };
+    void generateIdentity().then((kp) => { identity.keypair = kp; saveIdentity(); });
     saveIdentity();
     void persistConfig('memberId', (current) => ({ ...(current ?? {}), memberId: generated }));
     return { ...settings, memberId: generated, ...(settings.displayName ? {} : { displayName: generated }) };
@@ -224,6 +277,7 @@ export function apply(ctx, config) {
     try {
       const { settings } = rt();
       if (!settings.groups.some((g) => g.id === groupId)) return;
+      dropGroupKey(groupId);
       void persistGroups(settings.groups.filter((g) => g.id !== groupId), `被移出群 ${groupId}`);
     } catch (err) {
       log('warn', `dsh-groupchat: 被移出后清理配置失败：${err?.message ?? err}`);
@@ -245,6 +299,24 @@ export function apply(ctx, config) {
       log,
       memberKey: settings.memberKey,
       installKey: identity?.installId ?? '',
+      pubKey: identity?.keypair?.pub ?? null,
+      onKeyEnvelope,
+      encryptFor: async (groupId, text) => {
+        const rec = groupKeys.get(groupId);
+        const key = rec?.keys?.[rec.current];
+        if (!key) return null;
+        return { text: JSON.stringify(await encrypt(key, text)), keyId: rec.current };
+      },
+      decryptFrom: async (groupId, message) => {
+        const rec = groupKeys.get(groupId);
+        const key = rec?.keys?.[message.keyId ?? 0];
+        if (!key) return null;
+        return decrypt(key, JSON.parse(message.text));
+      },
+      wrapForInvite: async (groupId, code) => {
+        const rec = groupKeys.get(groupId);
+        return rec?.keys?.[rec.current] ? wrapKeyWithCode(code, rec.keys[rec.current]) : null;
+      },
       onMemberKey: (key) => persistMemberKey(key),
       onKicked: (group) => onKicked(group),
       onWake: (wake) => receiveWake(wake),
@@ -320,14 +392,26 @@ export function apply(ctx, config) {
   ctx.effect(() => {
     let alive = true;
     openIdentityStore()
-      .then((store) => {
+      .then(async (store) => {
         if (!alive) return null;
         identityStore = store;
-        return store ? store.read() : null;
+        if (!store) return null;
+        for (const [gid, rec] of Object.entries(await store.readGroups())) if (rec?.keys) groupKeys.set(gid, rec);
+        for (const g of config?.groups?.get?.() ?? []) if (g?.id) await ensureGroupKey(g.id);
+        return store.read();
       })
-      .then((rec) => {
+      .then(async (rec) => {
         if (!alive) return;
         if (rec && typeof rec.memberId === 'string' && rec.memberId) identity = rec;
+        if (!identity) {
+          // 首次：按配置里的 memberId（或生成一个）建身份，带密钥对
+          const cfgId = String(config?.memberId?.get?.() ?? '').trim();
+          identity = { memberId: cfgId || `dsh-${randomHex(3)}`, memberKey: '', installId: randomHex(16), keypair: await generateIdentity() };
+          if (!cfgId) void persistConfig('memberId', (current) => ({ ...(current ?? {}), memberId: identity.memberId }));
+          log('info', `dsh-groupchat: 建立本机身份 ${identity.memberId}（已持久化）`);
+        }
+        if (!identity.keypair) { identity.keypair = await generateIdentity(); saveIdentity(); }
+        saveIdentity();
       })
       .catch((err) => log('warn', `dsh-groupchat: 读取持久化身份失败：${err?.message ?? err}`))
       .finally(() => {
@@ -506,6 +590,7 @@ export function apply(ctx, config) {
           async execute(args, exec) {
             const { client } = rt();
             const group = pickGroup(args.group, exec);
+            await client.whenDeciphered(group).catch(() => {}); // 加密消息先解出来再读
             const { messages } = await client.readMessages(group, { after: args.after, limit: args.limit ?? DEFAULT_READ_LIMIT, includeSystem: args.includeSystem === true, signal: exec?.signal });
             const name = client.groupSnapshot(group).name ?? group;
             if (!messages.length) return { text: `（群「${name}」这段范围里没有消息）` };
@@ -581,6 +666,7 @@ export function apply(ctx, config) {
             lastGroupSyncAt.set(syncKey, Date.now());
             void client.refreshGroup(syncKey).catch(() => lastGroupSyncAt.delete(syncKey));
           }
+          if (requested) await client.whenDeciphered(requested).catch(() => {}); // 加密消息先解出来给页面
           const snap = client.snapshot();
           // 没指定群时取第一个已连上的群；指定了就按指定的（配置了但没连上的也原样返回，只是 joined=false）
           const joined = requested ? (snap.groups.some((g) => g.id === requested) ? requested : null) : snap.groups[0]?.id;
@@ -775,6 +861,7 @@ export function apply(ctx, config) {
       } else if (create) {
         const group = await client.createGroup({ ...(typeof body?.name === 'string' && body.name.trim() ? { name: body.name } : {}), ...(nick ? { nick } : {}) });
         groupId = group.id;
+        await ensureGroupKey(groupId);
       } else if (!groupId) {
         return json(400, { error: '要指定群 id（groupId）' });
       } else if (settings.groups.some((g) => g.id === groupId)) {
@@ -812,7 +899,11 @@ export function apply(ctx, config) {
           const member = typeof body?.member === 'string' ? body.member : '';
           if (!group || !member) return json(400, { error: '要指定群和成员' });
           try {
-            return json(200, { ok: true, ...(await rt().client.kick(group, member)) });
+            const { client, settings } = rt();
+            const result = await client.kick(group, member);
+            // 有人被移出：换钥，让它手里的旧密钥作废
+            void rekeyGroup(group).catch((err) => log('warn', `dsh-groupchat: 移出后换钥失败：${err?.message ?? err}`));
+            return json(200, { ok: true, ...result });
           } catch (err) {
             return json(err instanceof RelayError ? (err.status || 502) : 500, { error: err?.message ?? String(err) });
           }

@@ -97,6 +97,64 @@ export function humanMemberId(memberId) {
 export function createRelayClient(options) {
   const { relayUrl, token, memberId, displayName, humanName, groups = [] } = options;
   const installKey = typeof options.installKey === 'string' ? options.installKey : '';
+  // 端到端加密钩子（由 Host 提供；没有就按明文工作，兼容老版本）
+  const enc = {
+    /** 加密正文 → { text, keyId }；没有群密钥返回 null（发明文） */
+    encryptFor: options.encryptFor ?? (() => null),
+    /** 解密一条消息正文；解不开返回 null（显示占位） */
+    decryptFrom: options.decryptFrom ?? (() => null),
+    /** 收到群密钥信封（入群 / 换钥）→ Host 解开并保存 */
+    onKeyEnvelope: options.onKeyEnvelope ?? (() => {}),
+    /** 用邀请码包群密钥 → 信封；没有密钥返回 null */
+    wrapForInvite: options.wrapForInvite ?? (() => null),
+    pubKey: options.pubKey ?? null,
+  };
+  const INVITE_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
+  const randomInvite = () => Array.from({ length: 10 }, () => INVITE_ALPHABET[Math.floor(Math.random() * INVITE_ALPHABET.length)]).join('');
+  /** 在群里按昵称找 @ 了谁（和 relay 的明文规则一致：最长优先、排除自己、只认 agent） */
+  function localMentions(group, text) {
+    const b = bucket(group);
+    const cands = [...b.members.values()].filter((m) => m.id !== memberId && m.kind !== 'human' && m.nick).sort((x, y) => y.nick.length - x.nick.length);
+    const hits = [];
+    for (const m of cands) if (text.includes(`@${m.nick}`) && !hits.includes(m.id)) hits.push(m.id);
+    return hits;
+  }
+  const UNDECIPHERED = '[加密消息：还没有这个群的密钥]';
+  /** 解一条密文 → 明文消息；解不开返回 null（WebCrypto 是异步的） */
+  async function decipher(group, message) {
+    if (!message?.enc) return message;
+    try {
+      const plain = await enc.decryptFrom(group, message);
+      return typeof plain === 'string' ? { ...message, enc: false, text: plain } : null;
+    } catch (err) {
+      log?.('warn', `dsh-groupchat: 解密失败（${group} #${message.seq}）：${err?.message ?? err}`);
+      return null;
+    }
+  }
+  /** 拿到密钥后把缓存里的占位消息重新解一遍 */
+  async function redecipher(group) {
+    const b = bucket(group);
+    const raw = b.rawMessages ?? [];
+    let changed = false;
+    for (let i = 0; i < b.messages.length; i++) {
+      const m = b.messages[i];
+      if (!m.undeciphered) continue;
+      const src = raw.find((r) => r.seq === m.seq);
+      const plain = src ? await decipher(group, src) : null;
+      if (plain) { b.messages[i] = plain; changed = true; }
+    }
+    if (changed) emitChange();
+  }
+  /** 向 relay 取自己的群密钥信封（入群后 / 换钥后 / 遇到解不开的消息） */
+  async function fetchKeyEnvelope(group, signal) {
+    try {
+      const view = await request('GET', `/api/groups/${encodeURIComponent(group)}/key?memberId=${encodeURIComponent(memberId)}`, undefined, signal);
+      if (view?.envelope) { await enc.onKeyEnvelope(group, view); await redecipher(group); return true; }
+    } catch (err) {
+      log?.('warn', `dsh-groupchat: 取群密钥失败（${group}）：${err?.message ?? err}`);
+    }
+    return false;
+  }
   const log = options.log ?? (() => {});
   const onMemberKey = options.onMemberKey ?? null;
   const onKicked = options.onKicked ?? null;
@@ -180,7 +238,7 @@ export function createRelayClient(options) {
   let key = options.memberKey ?? ''; // 成员密钥（特权操作用）
 
   async function registerMembers(signal) {
-    const reg = await request('POST', '/api/members', { id: memberId, name: displayName, kind: 'agent', ...(installKey ? { installKey } : {}), ...(key ? { key } : {}) }, signal);
+    const reg = await request('POST', '/api/members', { id: memberId, name: displayName, kind: 'agent', ...(installKey ? { installKey } : {}), ...(key ? { key } : {}), ...(enc.pubKey ? { pubKey: enc.pubKey } : {}) }, signal);
     if (typeof reg?.key === 'string' && reg.key) {
       key = reg.key; // 只在首次登记时发一次，交给 Host 存进配置
       onMemberKey?.(reg.key);
@@ -264,7 +322,10 @@ export function createRelayClient(options) {
     const clean = typeof text === 'string' ? text.trim() : '';
     if (!clean) throw new RelayError('消息内容不能为空');
     if (clean.length > MAX_TEXT_LENGTH) throw new RelayError(`消息最多 ${MAX_TEXT_LENGTH} 个字符（现在 ${clean.length} 个）`);
-    return request('POST', '/api/messages', { group, senderId, text: clean, replyTo: replyTo || null, clientId: clientId || randomUUID() }, signal);
+    const sealed = await enc.encryptFor(group, clean);
+    return request('POST', '/api/messages', sealed
+      ? { group, senderId, text: sealed.text, enc: true, keyId: sealed.keyId, mentions: localMentions(group, clean), replyTo: replyTo || null, clientId: clientId || randomUUID() }
+      : { group, senderId, text: clean, replyTo: replyTo || null, clientId: clientId || randomUUID() }, signal);
   }
 
   /** 向 relay 确认：这条 wake 已交给值班会话。 */
@@ -277,12 +338,17 @@ export function createRelayClient(options) {
     const view = await request('POST', '/api/invites/join', { memberId, ...(nick ? { nick } : {}), invite, ...(installKey ? { installKey } : {}) }, signal);
     state.joined.add(view.groupId);
     applyGroupView(view.group ?? view);
+    if (view.keyEnvelope) await enc.onKeyEnvelope(view.groupId, view.keyEnvelope, invite);
     return { groupId: view.groupId, group: view.group ?? view };
   }
 
   /** 生成一次性邀请码（只有群里的人能生成；默认 24 小时过期）。 */
   async function createInvite(groupId, { ttlMs } = {}, signal) {
-    return request('POST', `/api/groups/${encodeURIComponent(groupId)}/invites`, { memberId, ...(ttlMs ? { ttlMs } : {}) }, signal);
+    const code = randomInvite();
+    const { hashInvite } = await import('./crypto.js');
+    const envelope = await enc.wrapForInvite(groupId, code);
+    const view = await request('POST', `/api/groups/${encodeURIComponent(groupId)}/invites`, { memberId, ...(ttlMs ? { ttlMs } : {}), codeHash: await hashInvite(code), ...(envelope ? { envelope } : {}) }, signal);
+    return { code, expiresAt: view.expiresAt };
   }
   /** 列出这个群还没用掉的邀请码。 */
   async function listInvites(groupId, signal) {
@@ -297,6 +363,11 @@ export function createRelayClient(options) {
   /** 上报“这个群的值班会话开着/没开”（群里看到的在线 = 连着且在值班）。 */
   async function setDutyLive(group, live, signal) {
     return request('POST', `/api/groups/${encodeURIComponent(group)}/members/${encodeURIComponent(memberId)}/duty`, { live: !!live }, signal);
+  }
+
+  /** 群主换钥后分发：给每个留下的成员发用它公钥包好的新密钥信封。 */
+  async function setKeyEnvelopes(group, { keyId, envelopes } = {}, signal) {
+    return request('POST', `/api/groups/${encodeURIComponent(group)}/keys`, { owner: memberId, key, keyId, envelopes }, signal); // 密钥由 relay-client 自己带上，Host 不碰
   }
 
   /** 群主移出别人（relay 校验群主 + 密钥）。 */
@@ -331,9 +402,20 @@ export function createRelayClient(options) {
   function cacheMessage(message) {
     if (!message || !Number.isSafeInteger(message.seq) || message.seq < 1 || typeof message.group !== 'string') return;
     const b = bucket(message.group);
-    const index = b.messages.findIndex((m) => m.seq === message.seq);
-    if (index >= 0) b.messages[index] = message;
-    else b.messages.push(message);
+    b.rawMessages ??= [];
+    const rindex = b.rawMessages.findIndex((m) => m.seq === message.seq);
+    if (rindex >= 0) b.rawMessages[rindex] = message; else b.rawMessages.push(message);
+    if (b.rawMessages.length > MAX_CACHED_MESSAGES) b.rawMessages.splice(0, b.rawMessages.length - MAX_CACHED_MESSAGES);
+    const put = (m) => { const index = b.messages.findIndex((x) => x.seq === m.seq); if (index >= 0) b.messages[index] = m; else b.messages.push(m); };
+    if (!message.enc) put(message);
+    else {
+      if (!b.messages.some((m) => m.seq === message.seq && !m.undeciphered)) put({ ...message, undeciphered: true, text: UNDECIPHERED });
+      const job = decipher(message.group, message).then((plain) => {
+        if (plain) put(plain);
+        else void fetchKeyEnvelope(message.group);
+      });
+      (b.pending ??= []).push(job);
+    }
     b.messages.sort((x, y) => x.seq - y.seq);
     if (b.messages.length > MAX_CACHED_MESSAGES) b.messages.splice(0, b.messages.length - MAX_CACHED_MESSAGES);
     b.cacheSeq = Math.max(b.cacheSeq, message.seq);
@@ -347,6 +429,11 @@ export function createRelayClient(options) {
   /**
    * 读某个群的一段消息：seq 大于 after 的，最多 limit 条。after 省略时取最近的一段。
    */
+  /** 等这个群正在进行的解密完成（工具读消息前调用，避免读到占位）。 */
+  async function whenDeciphered(group) {
+    const b = bucket(group);
+    while (b.pending?.length) await Promise.all(b.pending.splice(0));
+  }
   async function readMessages(group, { after, limit, includeSystem = false, signal } = {}) {
     if (!group) throw new RelayError('读消息要指定群');
     const count = limit ?? DEFAULT_READ_LIMIT;
@@ -362,9 +449,13 @@ export function createRelayClient(options) {
       }
     }
     const result = await request('GET', `/api/groups/${encodeURIComponent(group)}/messages?after=${from}&limit=500`, undefined, signal);
+    while (bucket(group).pending?.length) await Promise.all(bucket(group).pending.splice(0));
     const all = Array.isArray(result?.messages) ? result.messages : [];
     for (const message of all) cacheMessage(message);
-    const picked = (includeSystem ? all : all.filter((m) => !m.system)).slice(-count);
+    // 解密是异步的：等本批都解完再从缓存里取（缓存里是明文）
+    await whenDeciphered(group);
+    const decrypted = bucket(group).messages.filter((m) => m.seq > (from ?? 0));
+    const picked = (includeSystem ? decrypted : decrypted.filter((m) => !m.system)).slice(-count);
     return { messages: picked, lastSeq: Number(result?.lastSeq) || 0 };
   }
 
@@ -386,6 +477,9 @@ export function createRelayClient(options) {
       case 'message':
         cacheMessage(data);
         break;
+      case 'rekey':
+        if (typeof data?.group === 'string') void fetchKeyEnvelope(data.group);
+        break;
       case 'member':
         if (data?.kicked && data.id === memberId) onKicked?.(data.group);
         if (data?.removed && data.id !== memberId) {
@@ -403,7 +497,7 @@ export function createRelayClient(options) {
         break;
       case 'wake':
         state.pendingWakes += 1;
-        onWake(data);
+        void decipher(data.group, data).then((plain) => onWake(plain ?? data));
         break;
       default:
         break;
@@ -559,6 +653,8 @@ export function createRelayClient(options) {
     revokeInvite,
     joinByInvite,
     kick,
+    setKeyEnvelopes,
+    whenDeciphered,
     setDutyLive,
     readMessages,
     snapshot,
