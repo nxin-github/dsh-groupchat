@@ -303,3 +303,15 @@ test('昵称按群设：配置里有昵称的群重连时同步新昵称；没�
   await done2;
   await srv.close();
 });
+
+test('groupSnapshot 带 owner（页面据此决定群主是否显示「移出」）', async () => {
+  const srv = await startFresh();
+  const c1 = clientFor(srv, { groups: [{ id: 'g1' }] });
+  const a1 = new AbortController();
+  const done1 = c1.start(a1.signal);
+  await until(() => c1.status === 'connected', '连上');
+  assert.equal(c1.groupSnapshot('g1').owner, 'other', 'g1 是 other 建的');
+  a1.abort();
+  await done1;
+  await srv.close();
+});

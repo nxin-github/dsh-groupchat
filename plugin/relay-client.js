@@ -511,6 +511,7 @@ export function createRelayClient(options) {
       id: groupId,
       name: b.name,
       wakeLimit: b.wakeLimit,
+      owner: b.owner ?? null,
       members: [...b.members.values()],
       messages: b.messages.slice(),
       budgets: Object.fromEntries(b.budgets),
