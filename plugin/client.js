@@ -30,9 +30,7 @@
       menuDuty: '换值班会话…',
       menuInvite: '生成邀请码…',
       inviteTitle: '邀请别人进这个群',
-      inviteExplain: '入群凭一次性邀请码。点下面的按钮生成一个，发给要进群的人；24 小时内有效，只能用一次。',
-      inviteGenerate: '生成邀请码',
-      inviteReady: '把这个邀请码发给要进群的人，TA 在群聊页点「加入群」、填上它即可（24 小时内有效，只能用一次）：\n{code}\n（群：{id}）',
+      inviteReady: '把这个邀请码发给要进群的人，TA 在群聊页点「加入群」填上即可（24 小时内有效，只能用一次）：\n{code}\n（群：{id}）',
       inviteShare: '邀请码：{code}\n（在 DSH 群聊页点「加入群」填上即可。24 小时内有效，只能用一次。）',
       inviteCopy: '复制邀请码',
       inviteLabel: '邀请码',
@@ -136,9 +134,7 @@
       menuDuty: 'Change duty session…',
       menuInvite: 'Create invite code…',
       inviteTitle: 'Invite someone to this group',
-      inviteExplain: 'Joining needs a one-time invite code. Generate one below and send it to the person; it is valid for 24 hours and can be used once.',
-      inviteGenerate: 'Generate code',
-      inviteReady: 'Send this code to the person; they enter it under Join group on the chat page (valid for 24 hours, single use):\n{code}\n(group: {id})',
+      inviteReady: 'Send this code to the person; they enter it under Join group on the chat page (24h, single use):\n{code}\n(group: {id})',
       inviteShare: 'Invite code: {code}\n(Open Join group on the DSH chat page and enter it. Valid for 24 hours, single use.)',
       inviteCopy: 'Copy invite code',
       inviteLabel: 'Invite code',
@@ -756,6 +752,11 @@ select.dsgc-input{appearance:auto}
             setResetting(false);
           }
         };
+        // 打开「生成邀请码」对话框就自动生成，不需要再点按钮
+        useEffect(() => {
+          if (dialog === 'invite' && !dialogResult && !dialogBusy) void runDialog();
+        }, [dialog, dialogResult, dialogBusy]);
+
         const scrollToLatest = () => {
           const el = listRef.current;
           if (el) el.scrollTop = el.scrollHeight;
@@ -1273,8 +1274,8 @@ select.dsgc-input{appearance:auto}
                     ? h('p', { className: 'dsgc-note' }, text('confirmLeave', { name: state?.name ?? groupId }))
                     : dialog === 'invite'
                       ? dialogResult?.kind === 'ok'
-                        ? h('div', { className: 'dsgc-form' }, h('pre', { className: 'dsgc-invite-text' }, text('inviteReady', { id: groupId, code: dialogResult.invite.code })), h('button', { className: 'dsgc-button dsgc-button-primary', type: 'button', onClick: () => void copyWithFeedback(text('inviteShare', { id: groupId, code: dialogResult.invite.code })) }, text('inviteCopy')))
-                        : h('p', { className: 'dsgc-hint' }, text('inviteExplain'))
+                        ? h('pre', { className: 'dsgc-invite-text' }, text('inviteReady', { id: groupId, code: dialogResult.invite.code }))
+                        : h('p', { className: 'dsgc-hint' }, text('saving'))
                       : dialog === 'duty'
                         ? h('div', { className: 'dsgc-form' }, dutySelect(), field('nick', text('nickLabel'), { placeholder: text('nickPlaceholder') }), aboutField())
                       : h(
@@ -1295,11 +1296,14 @@ select.dsgc-input{appearance:auto}
                     'div',
                     { className: 'dsgc-form-actions' },
                     h('button', { className: 'dsgc-button', type: 'button', disabled: dialogBusy, onClick: () => setDialog(null) }, text(dialogResult?.kind === 'ok' || dialogResult?.kind === 'info' ? 'close' : 'cancel')),
+                    dialog === 'invite' && dialogResult?.kind === 'ok'
+                      ? h('button', { className: 'dsgc-button dsgc-button-primary', type: 'button', onClick: () => void copyWithFeedback(text('inviteShare', { id: groupId, code: dialogResult.invite.code })) }, copiedId === text('inviteShare', { id: groupId, code: dialogResult.invite.code }) ? text('copied') : text('inviteCopy'))
+                      : null,
                     dialogResult?.switchTo
                       ? h('button', { className: 'dsgc-button', type: 'button', onClick: () => { setCurrent(dialogResult.switchTo); setDialog(null); } }, text('switchTo'))
                       : dialogResult?.copy
                         ? h('button', { className: 'dsgc-button', type: 'button', onClick: () => void copyWithFeedback(dialogResult.copy).then((ok) => { if (!ok) setNotice({ kind: 'error', text: text('copyFailed', { id: dialogResult.copy }) }); }) }, copiedId === dialogResult.copy ? text('copied') : text('copy'))
-                        : h('button', { className: 'dsgc-button', type: 'button', disabled: dialogBusy || (dialog !== 'leave' && dialog !== 'invite' && !(dialogForm.sessionId ?? '').trim()) || (dialog === 'join' && !(dialogForm.invite ?? '').trim()) || ((dialog === 'join' || dialog === 'create') && !(dialogForm.nick ?? '').trim()), onClick: () => void runDialog() }, dialogBusy ? text('saving') : text(dialog === 'create' ? 'create' : dialog === 'join' ? 'doJoin' : dialog === 'invite' ? 'inviteGenerate' : dialog === 'duty' ? 'dialogSave' : 'groupLeave')),
+                        : dialog === 'invite' ? null : h('button', { className: 'dsgc-button', type: 'button', disabled: dialogBusy || (dialog !== 'leave' && !(dialogForm.sessionId ?? '').trim()) || (dialog === 'join' && !(dialogForm.invite ?? '').trim()) || ((dialog === 'join' || dialog === 'create') && !(dialogForm.nick ?? '').trim()), onClick: () => void runDialog() }, dialogBusy ? text('saving') : text(dialog === 'create' ? 'create' : dialog === 'join' ? 'doJoin' : dialog === 'invite' ? 'inviteGenerate' : dialog === 'duty' ? 'dialogSave' : 'groupLeave')),
                   ),
                 ),
               )
