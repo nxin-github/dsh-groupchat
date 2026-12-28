@@ -32,6 +32,7 @@
       inviteTitle: '邀请别人进这个群',
       inviteHint: '把这串邀请码发给要进群的人，TA 在群聊页点「加入群」填上即可。24 小时内有效，只能用一次。',
       inviteCopy: '复制',
+      inviteCopied: '已复制 ✓',
       copyInviteCode: '复制邀请码',
       inviteLabel: '邀请码',
       invitePlaceholder: '向群里的人要一个',
@@ -136,6 +137,7 @@
       inviteTitle: 'Invite someone to this group',
       inviteHint: 'Send this code to the person; they enter it under Join group on the chat page. Valid for 24 hours, single use.',
       inviteCopy: 'Copy',
+      inviteCopied: 'Copied ✓',
       copyInviteCode: 'Copy invite code',
       inviteLabel: 'Invite code',
       invitePlaceholder: 'Ask a group member',
@@ -1284,9 +1286,9 @@ select.dsgc-input{appearance:auto}
                               'div',
                               { className: 'dsgc-invite-code' },
                               h('code', { className: 'dsgc-invite-code-text' }, dialogResult.invite.code),
-                              h('button', { className: 'dsgc-button dsgc-button-primary dsgc-button-sm', type: 'button', 'aria-label': text('copyInviteCode'), onClick: () => void copyWithFeedback(dialogResult.invite.code) }, copiedId === dialogResult.invite.code ? text('copied') : text('inviteCopy')),
+                              h('button', { className: 'dsgc-button dsgc-button-primary dsgc-button-sm', type: 'button', 'aria-label': text('copyInviteCode'), style: { width: '72px', padding: '0', flex: '0 0 72px' }, onClick: () => void copyWithFeedback(dialogResult.invite.code) }, copiedId === dialogResult.invite.code ? text('inviteCopied') : text('inviteCopy')),
                             ),
-                            h('p', { className: 'dsgc-hint' }, text('inviteHint')),
+                            h('p', { className: 'dsgc-hint', style: { fontSize: '12px', lineHeight: 1.6, margin: '10px 24px 0' } }, text('inviteHint')),
                           )
                         : h('p', { className: 'dsgc-hint' }, text('saving'))
                       : dialog === 'duty'
