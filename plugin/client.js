@@ -302,8 +302,8 @@ select.dsgc-input{appearance:auto}
 .dsgc-chip{display:inline-flex;align-items:center;gap:6px;margin:0 0 6px;padding:2px 4px 2px 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);font-size:12px;color:var(--dsw-alias-label-secondary)}
 .dsgc-invite-code{display:flex;align-items:center;justify-content:center;gap:12px}
 .dsgc-invite-code-text{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:28px;font-weight:700;letter-spacing:2px;padding:14px 20px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}
-.dsgc-invite-code .dsgc-button{height:40px}
-.dsgc-form .dsgc-hint{text-align:center;margin:12px 0 0}
+.dsgc-invite-code .dsgc-button{height:40px;min-width:96px} /* 固定宽度：文字从「复制」变「已复制 ✓」时不挤动验证码框 */
+.dsgc-form .dsgc-hint{text-align:center;margin:10px 24px 0;font-size:12px;line-height:1.6}
 .dsgc-hint{margin:4px 0 0;font-size:12px;color:var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary))}
 .dsgc-grouplist{display:flex;flex-direction:column;flex:0 0 272px;min-width:0;border-right:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1)}
 .dsgc-grouplist-head{display:flex;flex-direction:column;gap:12px;padding:18px 16px 12px}
