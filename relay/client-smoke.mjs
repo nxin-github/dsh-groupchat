@@ -374,7 +374,7 @@ await check('locale：zh/en 都是扁平字符串字典、键一致', () => {
     assert.match(textOf(dialogAfter), /invite00001/, '对话框里就是邀请码本身');
     const dlgBtns = findAll(dialogAfter, (n) => n.type === 'button').map(textOf);
     assert.ok(dlgBtns.includes('复制') && !dlgBtns.includes('关闭') && !dlgBtns.includes('生成邀请码'), '底部只有复制按钮（× 关闭）：' + JSON.stringify(dlgBtns));
-    assert.match(textOf(dialogAfter), /点「加入群」填上即可/, '一行使用说明');
+    assert.match(textOf(dialogAfter), /「加入群」里填上即可/, '一行使用说明（短文案，不折行）');
     assert.doesNotMatch(textOf(dialogAfter), /wv83bt|群：/, '不再显示群 id');
     assert.ok(calls.some((c) => c.url.includes('group=k7qm2z')), '切到新群');
     assert.ok(groupItem(tree, '新项目') && String(groupItem(tree, '新项目').props.className).includes('dsgc-groupitem-active'), '群列表出现并高亮新群：' + groupItems(tree).map(textOf).join('|'));

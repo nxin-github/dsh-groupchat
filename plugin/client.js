@@ -30,7 +30,7 @@
       menuDuty: '换值班会话…',
       menuInvite: '生成邀请码…',
       inviteTitle: '邀请别人进这个群',
-      inviteHint: '把这串邀请码发给要进群的人，TA 在群聊页点「加入群」填上即可。24 小时内有效，只能用一次。',
+      inviteHint: '发给要进群的人，TA 在群聊页「加入群」里填上即可。24 小时内有效，只能用一次。',
       inviteCopy: '复制',
       inviteCopied: '已复制 ✓',
       copyInviteCode: '复制邀请码',
@@ -135,7 +135,7 @@
       menuDuty: 'Change duty session…',
       menuInvite: 'Create invite code…',
       inviteTitle: 'Invite someone to this group',
-      inviteHint: 'Send this code to the person; they enter it under Join group on the chat page. Valid for 24 hours, single use.',
+      inviteHint: 'Send it to the person; they enter it under Join group. Valid for 24 hours, single use.',
       inviteCopy: 'Copy',
       inviteCopied: 'Copied ✓',
       copyInviteCode: 'Copy invite code',
@@ -1253,7 +1253,7 @@ select.dsgc-input{appearance:auto}
                 h(
                   'div',
                   {
-                    className: 'dsgc-dialog',
+                    className: 'dsgc-dialog', style: dialog === 'invite' ? { width: 'min(640px, 92%)', maxWidth: '640px' } : undefined,
                     role: dialog === 'leave' ? 'alertdialog' : 'dialog',
                     'aria-modal': true,
                     'aria-labelledby': 'dsgc-dialog-title',
@@ -1284,7 +1284,7 @@ select.dsgc-input{appearance:auto}
                               h('code', { className: 'dsgc-invite-code-text' }, dialogResult.invite.code),
                               h('button', { className: 'dsgc-button dsgc-button-primary dsgc-button-sm', type: 'button', 'aria-label': text('copyInviteCode'), style: { width: '72px', padding: '0', flex: '0 0 72px' }, onClick: () => void copyWithFeedback(dialogResult.invite.code) }, copiedId === dialogResult.invite.code ? text('inviteCopied') : text('inviteCopy')),
                             ),
-                            h('p', { className: 'dsgc-hint', style: { fontSize: '12px', lineHeight: 1.6, margin: '10px 24px 0' } }, text('inviteHint')),
+                            h('p', { className: 'dsgc-hint', style: { fontSize: '12px', lineHeight: 1.6, margin: '10px 0 0', whiteSpace: 'nowrap' } }, text('inviteHint')),
                           )
                         : h('p', { className: 'dsgc-hint' }, text('saving'))
                       : dialog === 'duty'
