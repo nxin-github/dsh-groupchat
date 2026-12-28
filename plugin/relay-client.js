@@ -96,6 +96,7 @@ export function humanMemberId(memberId) {
  */
 export function createRelayClient(options) {
   const { relayUrl, token, memberId, displayName, humanName, groups = [] } = options;
+  const installKey = typeof options.installKey === 'string' ? options.installKey : '';
   const log = options.log ?? (() => {});
   const onMemberKey = options.onMemberKey ?? null;
   const onKicked = options.onKicked ?? null;
@@ -179,7 +180,7 @@ export function createRelayClient(options) {
   let key = options.memberKey ?? ''; // 成员密钥（特权操作用）
 
   async function registerMembers(signal) {
-    const reg = await request('POST', '/api/members', { id: memberId, name: displayName, kind: 'agent' }, signal);
+    const reg = await request('POST', '/api/members', { id: memberId, name: displayName, kind: 'agent', ...(installKey ? { installKey } : {}) }, signal);
     if (typeof reg?.key === 'string' && reg.key) {
       key = reg.key; // 只在首次登记时发一次，交给 Host 存进配置
       onMemberKey?.(reg.key);
@@ -200,7 +201,7 @@ export function createRelayClient(options) {
     for (const g of groups) {
       try {
         // 昵称是按群设的：有就同步给 relay，没有就让 relay 沿用这个群原来的名字
-        await request('POST', `/api/groups/${encodeURIComponent(g.id)}/members`, { memberId, ...(g.nick ? { nick: g.nick } : {}), ...(g.about ? { about: g.about } : {}) }, signal);
+        await request('POST', `/api/groups/${encodeURIComponent(g.id)}/members`, { memberId, ...(g.nick ? { nick: g.nick } : {}), ...(g.about ? { about: g.about } : {}), ...(installKey ? { installKey } : {}) }, signal);
         state.joined.add(g.id);
         ok.push(g.id);
       } catch (err) {
@@ -273,7 +274,7 @@ export function createRelayClient(options) {
 
   /** 凭邀请码入群（不用群 id）。 */
   async function joinByInvite({ invite, nick } = {}, signal) {
-    const view = await request('POST', '/api/invites/join', { memberId, ...(nick ? { nick } : {}), invite }, signal);
+    const view = await request('POST', '/api/invites/join', { memberId, ...(nick ? { nick } : {}), invite, ...(installKey ? { installKey } : {}) }, signal);
     state.joined.add(view.groupId);
     applyGroupView(view.group ?? view);
     return { groupId: view.groupId, group: view.group ?? view };
@@ -317,7 +318,7 @@ export function createRelayClient(options) {
 
   /** 入群（已在群里就是改昵称）。 */
   async function joinGroup(groupId, { nick, invite } = {}, signal) {
-    const view = await request('POST', `/api/groups/${encodeURIComponent(groupId)}/members`, { memberId, ...(nick ? { nick } : {}), ...(invite ? { invite } : {}) }, signal);
+    const view = await request('POST', `/api/groups/${encodeURIComponent(groupId)}/members`, { memberId, ...(nick ? { nick } : {}), ...(invite ? { invite } : {}), ...(installKey ? { installKey } : {}) }, signal);
     state.joined.add(groupId);
     applyGroupView(view.group ?? view);
     return view.group ?? view;

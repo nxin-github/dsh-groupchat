@@ -320,8 +320,8 @@ await check('memberId 留空：自动生成并写回配置，插件照常连接'
   const value = { relayUrl: srv.url, token: 'test-token', displayName: '自动号', groups: [] };
   assert.equal(plugin.resolveSettings(value).memberId, '', 'resolveSettings 阶段 memberId 为空，不算缺配置');
   plugin.apply(fakeCtx, value);
-  await until(async () => writes.length >= 1, '写回 memberId');
-  assert.match(writes[0].memberId, /^dsh-[0-9a-f]{6}$/);
+  await until(async () => writes.some((w) => w.memberId), '写回 memberId');
+  assert.match(writes.find((w) => w.memberId).memberId, /^dsh-[0-9a-f]{6}$/);
   await until(async () => Object.values(srv.relay.state.members).some((m) => m.name === '自动号'), '用生成的 id 登记成员');
   for (const d of disposers) d();
 });
@@ -351,6 +351,35 @@ await check('配置写入是串行的：并发的 edit（清理 / memberId / 密
     process.off('unhandledRejection', onRejection);
     for (const d of disposers) d();
   }
+});
+await check('身份持久化：重装插件（重新 apply）后 memberId 和安装键不变；relay 侧成员不重复', async () => {
+  // 内存里的假 storage（只有 kv 分面）
+  let rec = null;
+  const kv = { open: async () => ({ loadAll: async () => ({ tables: { identity: rec ? { me: rec } : {} }, global: undefined }), putRecord: async (_t, _k, v) => { rec = v; }, deleteRecord: async () => {}, setGlobal: async () => {}, close: async () => {} }) };
+  const storage = { backend: { names: () => ['json'], get: () => ({ kv }) } };
+  const make = () => {
+    const disposers = []; const writes = [];
+    const fakeCtx = { fiber: FIBER, entry: { id: 'include:dsh-groupchat' }, on: () => () => {}, effect(fn) { const d = fn(); if (typeof d === 'function') disposers.push(d); }, tools: { register: () => () => {} }, systemPrompt: { section: () => () => {} }, connection: { fetch: { register: () => async () => {} } }, agents: { get: () => undefined, resume: async () => { throw new Error('no'); } },
+      get: (k) => (k === 'configEditor' ? { edit: async (_e, fn) => { writes.push(fn({})); return true; } } : k === 'storage' ? storage : undefined) };
+    return { fakeCtx, disposers, writes };
+  };
+  // 第一次“安装”：没有 memberId → 自动生成并持久化
+  let inst = make();
+  plugin.apply(inst.fakeCtx, { relayUrl: srv.url, token: 'test-token', displayName: '持久测试', groups: [] });
+  await until(async () => Object.values(srv.relay.state.members).some((m) => m.name === '持久测试'), '首次登记');
+  const firstId = Object.values(srv.relay.state.members).find((m) => m.name === '持久测试').id;
+  const installId = rec?.installId;
+  assert.ok(installId && installId.length === 32, '安装键已持久化：' + JSON.stringify(rec));
+  assert.equal(srv.relay.state.members[firstId].installKey, installId, 'relay 侧记下了安装键');
+  for (const d of inst.disposers) d();
+  await until(() => !srv.relay.isOnline(firstId), '旧连接已断开');
+  // 第二次“安装”：配置又是空的（用户没写 memberId）→ 必须复用同一个身份
+  inst = make();
+  plugin.apply(inst.fakeCtx, { relayUrl: srv.url, token: 'test-token', displayName: '持久测试', groups: [] });
+  await until(() => srv.relay.isOnline(firstId), '用同一个 memberId 重新上线');
+  assert.equal(Object.values(srv.relay.state.members).filter((m) => m.name === '持久测试').length, 1, 'relay 上只有一个成员');
+  assert.equal(inst.writes.find((w) => w.memberId)?.memberId, firstId, '配置里也写回同一个 id');
+  for (const d of inst.disposers) d();
 });
 await check('POST message：以本机人的身份发到指定群；不带群/不在的群 400', async () => {
   const route = routes.get('/api/dsh-groupchat/message');
@@ -495,9 +524,12 @@ await check('界面里改配置（volatile）：保存前校验，保存后不�
 await check('成员密钥自动写回配置；被群主移出后，群从本机配置里移掉', async () => {
   await until(async () => typeof liveConfig.memberKey === 'string' && liveConfig.memberKey.length === 48, 'memberKey 写回');
   assert.equal(liveConfig.memberKey, srv.relay.state.members.fe.key, '和 relay 侧一致');
+  // 夹具：g1 建群时主人是 be；这里让 fe 当群主（relay 侧直接改，只为本用例）
+  srv.relay.state.groups.g1.owner = 'fe';
   // kick 路由：不是群主 → 403
   const kick = (body) => routes.get('/api/dsh-groupchat/kick').fetch(new Request('http://x', { method: 'POST', body: JSON.stringify(body) }));
-  assert.equal((await kick({ group: 'g1', member: 'be' })).status, 200, '群主（fe）移出 be');
+  const kickRes = await kick({ group: 'g1', member: 'be' });
+  assert.equal(kickRes.status, 200, '群主（fe）移出 be：' + (await kickRes.text()));
   assert.ok(!srv.relay.state.groups.g1.members.be, 'relay 侧 be 已不在 g1');
   // 现在让 be 当群主把 fe 踢掉 → 本机配置里的 g1 应被移掉
   srv.relay.state.groups.g1.owner = 'be';

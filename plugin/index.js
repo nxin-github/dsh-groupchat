@@ -159,17 +159,61 @@ export function apply(ctx, config) {
     return configWrites;
   }
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  /**
+   * 本机身份（memberId、密钥、安装键）存在 DSH 的持久化存储里，而不是插件配置行——
+   * 卸载重装、清配置都不会换身份（否则同一个人生成多个成员 id，群里出现重复的人）。
+   * 存储不可用时退回“配置 + 自动生成”的老行为。
+   */
+  let identity = null; // { memberId, memberKey, installId }
+  let identityStore = null; // { put(rec) }
+  const randomHex = (bytes) => Array.from(crypto.getRandomValues(new Uint8Array(bytes))).map((b) => b.toString(16).padStart(2, '0')).join('');
+
+  async function openIdentityStore() {
+    const storage = ctx.get?.('storage');
+    if (!storage?.backend) return null;
+    for (const name of storage.backend.names()) {
+      const kv = storage.backend.get(name)?.kv;
+      if (!kv) continue;
+      const unit = await kv.open({ name: 'dsh-groupchat-identity', version: 1, tables: ['identity'], hasGlobal: false });
+      return {
+        async read() { return (await unit.loadAll()).tables?.identity?.me ?? null; },
+        put: (rec) => unit.putRecord('identity', 'me', rec),
+      };
+    }
+    return null;
+  }
+
+  function saveIdentity() {
+    if (identityStore && identity) void identityStore.put(identity).catch((err) => log('warn', `dsh-groupchat: 保存身份失败：${err?.message ?? err}`));
+  }
   /** 成员 id 留空时自动生成一个（6 位 16 进制），并写回配置，之后保持不变。 */
   function ensureMemberId(settings) {
-    if (settings.memberId) return settings;
+    // 持久化身份优先；其次配置里的；都没有才生成
+    const id = identity?.memberId || settings.memberId || '';
+    if (identity?.memberId && settings.memberId && settings.memberId !== identity.memberId) {
+      log('info', `dsh-groupchat: 配置里的 memberId 与持久化身份不同，以持久化身份 ${identity.memberId} 为准`);
+    }
+    if (identity?.memberId) {
+      // 配置里没有 memberId 时也写回去，让用户在配置里看得到自己的 id
+      if (!settings.memberId) void persistConfig('memberId', (current) => ({ ...(current ?? {}), memberId: identity.memberId }));
+      return { ...settings, memberId: identity.memberId, memberKey: settings.memberKey || identity.memberKey || '' };
+    }
+    if (settings.memberId) {
+      identity = { memberId: settings.memberId, memberKey: settings.memberKey || '', installId: randomHex(16) };
+      saveIdentity();
+      return settings;
+    }
     const generated = `dsh-${Array.from(crypto.getRandomValues(new Uint8Array(3))).map((b) => b.toString(16).padStart(2, '0')).join('')}`;
     log('info', `dsh-groupchat: 未配置 memberId，自动生成为 ${generated}（已写回配置）`);
+    identity = { memberId: generated, memberKey: '', installId: randomHex(16) };
+    saveIdentity();
     void persistConfig('memberId', (current) => ({ ...(current ?? {}), memberId: generated }));
     return { ...settings, memberId: generated, ...(settings.displayName ? {} : { displayName: generated }) };
   }
 
   /** 把 relay 发的成员密钥写回配置（和 memberId 一样自动）。 */
   function persistMemberKey(key) {
+    if (identity) { identity.memberKey = key; saveIdentity(); }
     void persistConfig('memberKey', (current) => ({ ...(current ?? {}), memberKey: key }));
   }
 
@@ -199,6 +243,7 @@ export function apply(ctx, config) {
       groups: settings.groups.map((g) => ({ id: g.id, ...(g.nick ? { nick: g.nick } : {}), ...(g.about ? { about: g.about } : {}) })),
       log,
       memberKey: settings.memberKey,
+      installKey: identity?.installId ?? '',
       onMemberKey: (key) => persistMemberKey(key),
       onKicked: (group) => onKicked(group),
       onWake: (wake) => receiveWake(wake),
@@ -272,7 +317,24 @@ export function apply(ctx, config) {
   const rt = () => runtime ?? reconcile();
 
   ctx.effect(() => {
-    reconcile();
+    let alive = true;
+    openIdentityStore()
+      .then((store) => {
+        if (!alive) return null;
+        identityStore = store;
+        return store ? store.read() : null;
+      })
+      .then((rec) => {
+        if (!alive) return;
+        if (rec && typeof rec.memberId === 'string' && rec.memberId) identity = rec;
+      })
+      .catch((err) => log('warn', `dsh-groupchat: 读取持久化身份失败：${err?.message ?? err}`))
+      .finally(() => {
+        if (alive) reconcile();
+      });
+    return () => {
+      alive = false;
+    };
   }, 'dsh-groupchat: relay 连接（首次）');
   // 配置页已经不显示的字段，不该残留在 profile 里：启动时清理一次过时项
   ctx.effect(() => {

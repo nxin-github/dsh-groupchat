@@ -288,14 +288,15 @@ export class Relay {
     if (!key || key !== m.key) throw new RelayError(403, '需要成员密钥（这个操作只有本人能做）');
   }
 
-  registerMember({ id, name, kind = 'agent', owner = undefined } = {}) {
+  registerMember({ id, name, kind = 'agent', owner = undefined, installKey = undefined } = {}) {
     if (typeof id !== 'string' || !ID_PATTERN.test(id)) throw new RelayError(400, 'member id 只能是 1–64 位的字母、数字、. _ -');
     const cleanName = typeof name === 'string' ? name.trim() : '';
     if (!cleanName || cleanName.length > 64) throw new RelayError(400, '成员名必填，最多 64 个字符');
     if (!MEMBER_KINDS.has(kind)) throw new RelayError(400, 'member kind 必须是 "agent" 或 "human"');
     const existing = this.state.members[id];
     if (existing && existing.kind !== kind) throw new RelayError(400, `成员 ${id} 已按 kind=${existing.kind} 登记`);
-    const member = { id, name: cleanName, kind, ...(kind === 'human' && owner ? { owner } : {}) };
+    const cleanInstall = typeof installKey === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(installKey) ? installKey : undefined;
+    const member = { id, name: cleanName, kind, ...(kind === 'human' && owner ? { owner } : {}), ...(cleanInstall ? { installKey: cleanInstall } : {}) };
     // 密钥：新成员首次登记时生成并只在这时返回一次（特权操作要带它，防止冒充 id）
     let key = existing?.key;
     if (!key) key = randomKey();
@@ -437,12 +438,12 @@ export class Relay {
   }
 
   /** 凭邀请码找到群并加入（不用群 id）。邀请码无效 → 404，调用方计入失败限速。 */
-  joinByInvite({ memberId, nick, invite, about } = {}) {
+  joinByInvite({ memberId, nick, invite, about, installKey } = {}) {
     const code = typeof invite === 'string' ? invite.trim() : '';
     this.#member(memberId);
     for (const g of Object.values(this.state.groups)) {
       const inv = g.invites?.[code];
-      if (inv && !inv.usedBy && inv.expiresAt > Date.now()) return { group: this.joinGroup(g.id, { memberId, nick, invite: code, about }), groupId: g.id };
+      if (inv && !inv.usedBy && inv.expiresAt > Date.now()) return { group: this.joinGroup(g.id, { memberId, nick, invite: code, about, installKey }), groupId: g.id };
     }
     throw new RelayError(404, '邀请码无效、已使用或已过期');
   }
@@ -455,9 +456,23 @@ export class Relay {
     return inv;
   }
 
-  joinGroup(groupId, { memberId, nick, invite, founder, about } = {}) {
+  joinGroup(groupId, { memberId, nick, invite, founder, about, installKey } = {}) {
     const g = this.#group(groupId);
     const m = this.#member(memberId);
+    // 同一台机器换了成员 id（重装/重配）：旧身份是过期身份，拿掉；群主的话转给新身份
+    const key = installKey ?? m.installKey;
+    if (key) {
+      for (const [mid, mem] of Object.entries(g.members)) {
+        if (mid === memberId || this.state.members[mid]?.kind === 'human') continue;
+        if ((mem.installKey ?? this.state.members[mid]?.installKey) === key) {
+          delete g.members[mid];
+          if (g.owner === mid) g.owner = memberId;
+          this.#systemMessage(g, `${mem.nick} 的旧身份已被同一台机器的新身份取代`);
+        }
+      }
+      m.installKey = key;
+      g.members[memberId] && (g.members[memberId].installKey = key);
+    }
     const cleanNick = typeof nick === 'string' && nick.trim() ? nick.trim() : (g.members[memberId]?.nick ?? m.name);
     if (cleanNick.length > 64) throw new RelayError(400, '昵称最多 64 个字符');
     const existing = g.members[memberId];
@@ -1128,12 +1143,13 @@ async function handleRequest(req, res, ctx) {
     // ---- 成员（全局） ----
     if (req.method === 'POST' && p === '/api/members') {
       const body = await readJson(req, maxBodyBytes);
+      if (body.installKey !== undefined && typeof body.installKey !== 'string') delete body.installKey;
       if (!relay.hasMember(String(body?.id ?? ''))) {
         // 只限制“新建成员”：重连时的重新报到不计
         const retry = rateLimited('register', req.socket.remoteAddress ?? '?');
         if (retry) { res.setHeader('retry-after', String(retry)); respondJson(res, 429, { error: 'too many new members from this address' }); return; }
       }
-      const member = relay.registerMember({ id: needString(body, 'id'), name: needString(body, 'name', '成员名'), ...(body.kind ? { kind: body.kind } : {}), ...(body.owner ? { owner: body.owner } : {}) });
+      const member = relay.registerMember({ id: needString(body, 'id'), name: needString(body, 'name', '成员名'), ...(body.kind ? { kind: body.kind } : {}), installKey: body.installKey, ...(body.owner ? { owner: body.owner } : {}) });
       const issued = relay.takeIssuedKey();
       respondJson(res, 200, { ok: true, member, ...(issued ? { key: issued } : {}) });
       return;
@@ -1177,6 +1193,7 @@ async function handleRequest(req, res, ctx) {
       const target = groupMemberMatch[2] ? decodeURIComponent(groupMemberMatch[2]) : undefined;
       if (req.method === 'POST' && !target) {
         const body = await readJson(req, maxBodyBytes);
+        if (body.installKey) body.installKey = String(body.installKey);
         if (!relay.state.groups[groupId] || (relay.inviteOnly && !relay.state.groups[groupId].members[needString(body, 'memberId')] && !relay.state.groups[groupId].invites?.[String(body.invite ?? '').trim()])) {
           // 枚举群 id 的防线：入群失败按来源 IP 限速（每分钟 5 次）
           const ip = req.socket.remoteAddress ?? '?';
@@ -1207,7 +1224,7 @@ async function handleRequest(req, res, ctx) {
     if (req.method === 'POST' && p === '/api/invites/join') {
       const body = await readJson(req, maxBodyBytes);
       try {
-        respondJson(res, 200, { ok: true, ...relay.joinByInvite({ memberId: needString(body, 'memberId'), ...(body.nick !== undefined ? { nick: body.nick } : {}), ...(body.about !== undefined ? { about: String(body.about) } : {}), invite: body.invite }) });
+        respondJson(res, 200, { ok: true, ...relay.joinByInvite({ memberId: needString(body, 'memberId'), ...(body.nick !== undefined ? { nick: body.nick } : {}), ...(body.about !== undefined ? { about: String(body.about) } : {}), invite: body.invite, installKey: body.installKey }) });
       } catch (err) {
         // 猜邀请码：计入来源 IP 的失败限速
         const ip = req.socket.remoteAddress ?? '?';

@@ -728,3 +728,26 @@ test('可选的插件市场索引：没有文件 404；有文件原样提供', a
     if (real) fs.writeFileSync(file, real);
   }
 });
+
+test('同一台机器换了成员 id（重装/重配）：带同一 installKey 入群时，旧身份被拿掉、群主移交、群里留一条系统提示', async (t) => {
+  const s = await bootRelay(t, { token: '' });
+  const call = callerOf(s);
+  await call('POST', '/api/members', { id: 'z1', name: 'zehua', installKey: 'install-aaaa-1111' });
+  await call('POST', '/api/groups', { name: 'g', memberId: 'z1', id: 'gz' }); // z1 是群主
+  const inv = (await call('POST', '/api/groups/gz/invites', { memberId: 'z1' })).json;
+  await call('POST', '/api/members', { id: 'z2', name: 'zehua', installKey: 'install-aaaa-1111' }); // 同一台机器的新身份
+  const joined = await call('POST', '/api/invites/join', { memberId: 'z2', invite: inv.code, nick: 'zehua' });
+  assert.equal(joined.status, 200, joined.text);
+  const g = s.relay.state.groups.gz;
+  assert.deepEqual(Object.keys(g.members), ['z2'], '旧身份 z1 被拿掉');
+  assert.equal(g.owner, 'z2', '群主移交给新身份');
+  assert.ok(g.messages.some((m) => m.system && m.text.includes('旧身份已被同一台机器的新身份取代')), '有系统提示');
+  // 不同机器（无 installKey / 不同 key）不受影响
+  await call('POST', '/api/members', { id: 'z3', name: '别人' });
+  const inv2 = (await call('POST', '/api/groups/gz/invites', { memberId: 'z2' })).json;
+  await call('POST', '/api/invites/join', { memberId: 'z3', invite: inv2.code });
+  assert.ok(s.relay.state.groups.gz.members.z3, '别人照常入群');
+  // 重新登记带同一 installKey 的旧 id（配置回滚）也会复用同一个键
+  await call('POST', '/api/members', { id: 'z2', name: 'zehua' });
+  assert.equal(s.relay.state.members.z2.installKey, 'install-aaaa-1111');
+});
