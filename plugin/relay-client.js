@@ -180,7 +180,7 @@ export function createRelayClient(options) {
   let key = options.memberKey ?? ''; // 成员密钥（特权操作用）
 
   async function registerMembers(signal) {
-    const reg = await request('POST', '/api/members', { id: memberId, name: displayName, kind: 'agent', ...(installKey ? { installKey } : {}) }, signal);
+    const reg = await request('POST', '/api/members', { id: memberId, name: displayName, kind: 'agent', ...(installKey ? { installKey } : {}), ...(key ? { key } : {}) }, signal);
     if (typeof reg?.key === 'string' && reg.key) {
       key = reg.key; // 只在首次登记时发一次，交给 Host 存进配置
       onMemberKey?.(reg.key);

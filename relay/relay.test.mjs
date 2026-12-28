@@ -782,3 +782,16 @@ test('密钥是随机的（不能是全 0）；启动时把历史全 0 密钥作
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('安全：老成员（无安装键）不能被别人先绑安装钥再领密钥；出示当前密钥才能绑定', async (t) => {
+  const s = await bootRelay(t, { token: '' });
+  const call = callerOf(s);
+  const first = (await call('POST', '/api/members', { id: 'legacy1', name: '老' })).json;
+  // 攻击者：用老成员的 id 带上自己的安装键登记，再登记一次想领密钥
+  await call('POST', '/api/members', { id: 'legacy1', name: '老', installKey: 'attacker-key-0001' });
+  assert.equal((await call('POST', '/api/members', { id: 'legacy1', name: '老', installKey: 'attacker-key-0001' })).json.key, undefined, '攻击者领不到密钥');
+  assert.notEqual(s.relay.state.members.legacy1.installKey, 'attacker-key-0001', '攻击者的安装键没被绑定');
+  // 本人：出示当前密钥 → 可以绑定；之后同一安装键可重领
+  assert.equal((await call('POST', '/api/members', { id: 'legacy1', name: '老', installKey: 'my-install-0002', key: first.key })).json.key, first.key, '绑定并重发');
+  assert.equal((await call('POST', '/api/members', { id: 'legacy1', name: '老', installKey: 'my-install-0002' })).json.key, first.key, '之后凭安装键重领');
+});

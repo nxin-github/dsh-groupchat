@@ -289,7 +289,7 @@ export class Relay {
     if (!key || key !== m.key) throw new RelayError(403, '需要成员密钥（这个操作只有本人能做）');
   }
 
-  registerMember({ id, name, kind = 'agent', owner = undefined, installKey = undefined } = {}) {
+  registerMember({ id, name, kind = 'agent', owner = undefined, installKey = undefined, key = undefined } = {}) {
     if (typeof id !== 'string' || !ID_PATTERN.test(id)) throw new RelayError(400, 'member id 只能是 1–64 位的字母、数字、. _ -');
     const cleanName = typeof name === 'string' ? name.trim() : '';
     if (!cleanName || cleanName.length > 64) throw new RelayError(400, '成员名必填，最多 64 个字符');
@@ -297,17 +297,19 @@ export class Relay {
     const existing = this.state.members[id];
     if (existing && existing.kind !== kind) throw new RelayError(400, `成员 ${id} 已按 kind=${existing.kind} 登记`);
     const cleanInstall = typeof installKey === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(installKey) ? installKey : undefined;
-    // 安装键一旦登记就不被别的请求改掉（否则冒充者能把它换掉来骗密钥重发）
-    const effectiveInstall = existing?.installKey ?? cleanInstall;
+    // 安装键一旦登记就不被别的请求改掉（否则冒充者能把它换掉来骗密钥重发）。
+    // 老成员（还没安装键）只有出示当前密钥才能绑定——否则谁都能先绑自己的键、再登记一次把密钥领走。
+    const provesKey = typeof key === 'string' && key && existing?.key === key;
+    const effectiveInstall = existing?.installKey ?? (existing ? (provesKey ? cleanInstall : undefined) : cleanInstall);
     const member = { id, name: cleanName, kind, ...(kind === 'human' && owner ? { owner } : {}), ...(effectiveInstall ? { installKey: effectiveInstall } : {}) };
     // 密钥：新成员首次登记时生成并只在这时返回一次（特权操作要带它，防止冒充 id）。
     // 例外：带同一安装键再登记 = 同一台机器丢了密钥（重装/清配置），重发给它
-    let key = existing?.key;
-    if (!key) key = randomKey();
-    const reissue = existing && cleanInstall && existing.installKey === cleanInstall;
-    this.state.members[id] = { ...existing, ...member, key };
+    let storedKey = existing?.key;
+    if (!storedKey) storedKey = randomKey();
+    const reissue = existing && cleanInstall && (existing.installKey === cleanInstall || provesKey); // 同一安装键，或刚用密钥证明了本人
+    this.state.members[id] = { ...existing, ...member, key: storedKey };
     this.#commit();
-    this.#lastIssuedKey = !existing || reissue ? key : undefined;
+    this.#lastIssuedKey = !existing || reissue ? storedKey : undefined;
     // 人成员：跟着所属 agent 成员已经加入的每一个群
     if (kind === 'human' && owner && this.hasMember(owner)) {
       for (const g of Object.values(this.state.groups)) {
@@ -472,6 +474,8 @@ export class Relay {
         if ((mem.installKey ?? this.state.members[mid]?.installKey) === key) {
           delete g.members[mid];
           if (g.owner === mid) g.owner = memberId;
+          // 它名下的人成员（<id>.user）一起拿掉，别留孤儿
+          for (const hid of Object.keys(g.members)) if (this.state.members[hid]?.owner === mid) delete g.members[hid];
           this.#broadcastToGroup(g, 'member', { group: g.id, id: mid, online: false, removed: true, owner: g.owner });
           this.#systemMessage(g, `${mem.nick} 的旧身份已被同一台机器的新身份取代`);
         }
@@ -1150,12 +1154,13 @@ async function handleRequest(req, res, ctx) {
     if (req.method === 'POST' && p === '/api/members') {
       const body = await readJson(req, maxBodyBytes);
       if (body.installKey !== undefined && typeof body.installKey !== 'string') delete body.installKey;
+      if (body.key !== undefined && typeof body.key !== 'string') delete body.key;
       if (!relay.hasMember(String(body?.id ?? ''))) {
         // 只限制“新建成员”：重连时的重新报到不计
         const retry = rateLimited('register', req.socket.remoteAddress ?? '?');
         if (retry) { res.setHeader('retry-after', String(retry)); respondJson(res, 429, { error: 'too many new members from this address' }); return; }
       }
-      const member = relay.registerMember({ id: needString(body, 'id'), name: needString(body, 'name', '成员名'), ...(body.kind ? { kind: body.kind } : {}), installKey: body.installKey, ...(body.owner ? { owner: body.owner } : {}) });
+      const member = relay.registerMember({ id: needString(body, 'id'), name: needString(body, 'name', '成员名'), ...(body.kind ? { kind: body.kind } : {}), installKey: body.installKey, key: body.key, ...(body.owner ? { owner: body.owner } : {}) });
       const issued = relay.takeIssuedKey();
       respondJson(res, 200, { ok: true, member, ...(issued ? { key: issued } : {}) });
       return;

@@ -191,7 +191,6 @@ export function apply(ctx, config) {
   /** 成员 id 留空时自动生成一个（6 位 16 进制），并写回配置，之后保持不变。 */
   function ensureMemberId(settings) {
     // 持久化身份优先；其次配置里的；都没有才生成
-    const id = identity?.memberId || settings.memberId || '';
     if (identity?.memberId && settings.memberId && settings.memberId !== identity.memberId) {
       log('info', `dsh-groupchat: 配置里的 memberId 与持久化身份不同，以持久化身份 ${identity.memberId} 为准`);
     }
