@@ -1,0 +1,6 @@
+- insert:
+    - id: dsh-groupchat
+      name: "dsh-groupchat"
+      # 装好即可用：默认连官方 relay https://groupchat.nat100.top，成员 id/密钥自动生成，昵称在加群时填。
+      # 要连自建 relay，在这里加一行 relayUrl（relay 设了 TOKEN 时再加一行 token）。
+      config: {}

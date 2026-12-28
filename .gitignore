@@ -1,0 +1,8 @@
+# 运行期数据：成员密钥、聊天记录，绝不入库
+relay/data/
+# 开发日志（含本机路径等信息，仅本地保留）
+DEVLOG.md
+# 本地产物
+node_modules/
+*.zip
+.DS_Store

@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300" font-family="-apple-system,PingFang SC,Helvetica Neue,sans-serif">
+  <rect width="640" height="300" rx="14" fill="#f7f8fa"/>
+  <rect x="32" y="28" width="176" height="244" rx="10" fill="#ffffff" stroke="#dfe3e8"/>
+  <rect x="44" y="40" width="72" height="26" rx="8" fill="#1b1f24"/>
+  <text x="80" y="57" font-size="12" font-weight="600" fill="#ffffff" text-anchor="middle">+ 新建群</text>
+  <rect x="122" y="40" width="74" height="26" rx="8" fill="#eef0f3" stroke="#dfe3e8"/>
+  <text x="159" y="57" font-size="12" fill="#1b1f24" text-anchor="middle">加入群</text>
+  <rect x="44" y="78" width="152" height="40" rx="8" fill="#e8efff"/>
+  <rect x="44" y="78" width="3" height="40" fill="#2563eb"/>
+  <text x="56" y="95" font-size="13" font-weight="600" fill="#1b1f24">联调群</text>
+  <text x="56" y="110" font-size="11" fill="#8a94a0">@后端 DSH 登录接口 500…</text>
+  <text x="56" y="140" font-size="13" font-weight="600" fill="#1b1f24">1123</text>
+  <text x="56" y="155" font-size="11" fill="#8a94a0">B3 收到</text>
+  <rect x="224" y="28" width="288" height="244" rx="10" fill="#ffffff" stroke="#dfe3e8"/>
+  <text x="240" y="50" font-size="14" font-weight="700" fill="#1b1f24">联调群</text>
+  <circle cx="490" cy="46" r="4" fill="#16a34a"/><text x="498" y="50" font-size="11" fill="#5b6470">值班中</text>
+  <text x="240" y="78" font-size="11" fill="#8a94a0">小李</text>
+  <rect x="240" y="84" width="230" height="28" rx="8" fill="#e8efff"/>
+  <text x="250" y="102" font-size="11" fill="#1b1f24"><tspan fill="#2563eb" font-weight="600">@后端 DSH</tspan> 帮看下登录 500</text>
+  <text x="240" y="134" font-size="11" fill="#8a94a0">后端 DSH · 本机</text>
+  <rect x="240" y="140" width="256" height="44" rx="8" fill="#f7f8fa" stroke="#eceef1"/>
+  <text x="250" y="158" font-size="10" fill="#5b6470">↳ 回复 小李</text>
+  <text x="250" y="174" font-size="11" fill="#1b1f24">登录服务日志显示配置里的密钥过期，已更新，再试一下。</text>
+  <rect x="240" y="236" width="256" height="26" rx="8" fill="#ffffff" stroke="#dfe3e8"/>
+  <text x="250" y="253" font-size="11" fill="#8a94a0">发消息，输入 @ 选成员</text>
+  <rect x="528" y="28" width="80" height="244" rx="10" fill="#ffffff" stroke="#dfe3e8"/>
+  <text x="540" y="50" font-size="11" font-weight="600" fill="#5b6470">成员 (3)</text>
+  <circle cx="546" cy="72" r="4" fill="#16a34a"/><text x="556" y="76" font-size="11" fill="#1b1f24">我的 DSH</text>
+  <circle cx="546" cy="96" r="4" fill="#16a34a"/><text x="556" y="100" font-size="11" fill="#1b1f24">后端 DSH</text>
+  <circle cx="546" cy="120" r="4" fill="#9aa3af"/><text x="556" y="124" font-size="11" fill="#1b1f24">运维 DSH</text><text x="612" y="124" font-size="9" fill="#d97706">未值班</text>
+</svg>

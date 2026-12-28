@@ -1,0 +1,526 @@
+// dsh-groupchat Host 半的冒烟检查（多群版）：在 DSH 之外，用安装目录里真实的 @deepseek-ai 包跑一遍 plugin/index.js。
+//
+// 做什么：
+//   1. 用 resolve 钩子把 @deepseek-ai/* 指向 DSH 安装目录（和 DSH 对本地链接插件的"linked root"路由同理）；
+//   2. 起一个内存 relay，建两个群 g1、g2；
+//   3. 用一个假的 ctx（effect / tools.register / systemPrompt.section / connection.fetch.register / agents / on / fiber）
+//      调 apply()：真实的 defineTool 会编译参数与输出 schema，写错键会在这里抛错；
+//   4. 调四个工具的 execute、五个路由的 fetch，并模拟 wake → 认领 → 一轮结束 的回帖流程。
+//
+// 运行（要用 DSH 自带的 Node，普通 Node 进不了 app.asar）：
+//   ELECTRON_RUN_AS_NODE=1 "$DSH_NODE_EXECUTABLE" dsh-groupchat/relay/host-smoke.mjs
+// 退出码 0 表示通过。
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire, registerHooks } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const anchor = path.join(process.env.DSH_INSTALL_DIR ?? '', 'package.json');
+const installationRequire = createRequire(anchor);
+const pluginDir = process.argv[2] ? path.dirname(path.resolve(process.argv[2])) : fileURLToPath(new URL('../plugin/', import.meta.url));
+/**
+ * 和 DSH 的规则一致（dsh-app-boot/lib/index.js:2467-2521 routeLinked、2138 readPeerNames）：
+ * 本地链接的插件 import 安装目录里的包，只有在插件自己的 package.json 里把它声明成 peerDependencies 时才会被
+ * 路由到安装目录；否则放回 Node 原生解析（插件目录没有 node_modules，就会 ERR_MODULE_NOT_FOUND）。
+ */
+function routeLikeDsh(specifier) {
+  if (!specifier.startsWith('@deepseek-ai/')) return undefined;
+  let dir = pluginDir;
+  for (;;) {
+    const manifest = path.join(dir, 'package.json');
+    if (fs.existsSync(manifest)) {
+      let peers = {};
+      try {
+        peers = JSON.parse(fs.readFileSync(manifest, 'utf8')).peerDependencies ?? {};
+      } catch {
+        peers = {};
+      }
+      if (Object.hasOwn(peers, specifier)) {
+        return { url: pathToFileURL(installationRequire.resolve(specifier)).href, shortCircuit: true };
+      }
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+}
+let resolving = false; // require.resolve 自己也会经过这个钩子，防止递归
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (!resolving && specifier.startsWith('@deepseek-ai/')) {
+      resolving = true;
+      try {
+        const routed = routeLikeDsh(specifier);
+        if (routed) return routed;
+      } catch {
+        // 退回默认解析
+      } finally {
+        resolving = false;
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const pluginUrl = process.argv[2] ? pathToFileURL(path.resolve(process.argv[2])) : new URL('../plugin/index.js', import.meta.url);
+const { startRelay } = await import('./server.mjs');
+const plugin = await import(pluginUrl.href);
+
+const failures = [];
+const check = (name, fn) =>
+  fn().then(
+    () => console.log(`ok   ${name}`),
+    (err) => {
+      failures.push(name);
+      console.log(`FAIL ${name}\n     ${err?.stack ?? err}`);
+    },
+  );
+
+// ---------- 1. config 校验 ----------
+const GOOD = { relayUrl: 'http://127.0.0.1:4321', token: 't', memberId: 'fe', displayName: '前端 DSH', groups: [{ id: 'default', sessionId: 'session-1' }] };
+await check('缺必填项 / 坏形状时抛出带字段名的错误；旧版单字段 sessionId 不再算数', async () => {
+  // 什么都不配也合法：relay 地址内嵌默认，昵称用群昵称或成员 id
+  const bare = plugin.resolveSettings({});
+  assert.equal(bare.relayUrl, 'https://groupchat.nat100.top', '默认连官方 relay');
+  assert.equal(bare.displayName, bare.memberId);
+  assert.equal(plugin.resolveSettings({ groups: [{ id: 'g', sessionId: 's', nick: '群里的名字' }] }).displayName, '群里的名字', '昵称取第一个群的');
+  // 旧版的顶层 sessionId/groupId 已经不起作用：没配 groups 就是没加入任何群（合法，但什么都收不到）
+  assert.deepEqual(plugin.resolveSettings({ ...GOOD, sessionId: 'legacy', groups: undefined }).groups, []);
+  assert.throws(() => plugin.resolveSettings({ ...GOOD, relayUrl: 'http://127.0.0.1:4321/x', memberId: 'user' }), /不能带路径.*不能是 user/);
+  assert.throws(() => plugin.resolveSettings({ ...GOOD, groups: [{ id: 'bad id!', sessionId: 's' }, { id: 'default', sessionId: '' }] }), /不合法.*缺 sessionId/);
+  assert.throws(() => plugin.resolveSettings({ ...GOOD, groups: [{ id: 'a', sessionId: 's' }, { id: 'a', sessionId: 's' }] }), /重复/);
+  const ok = plugin.resolveSettings({ ...GOOD, relayUrl: 'http://127.0.0.1:4321/' });
+  assert.equal(ok.relayUrl, 'http://127.0.0.1:4321');
+  assert.equal(ok.humanName, '前端 DSH 的人');
+  assert.deepEqual(ok.groups, [{ id: 'default', sessionId: 'session-1', nick: '' }]);
+});
+await check('Config（schemastery）：groups 是 volatile 数组引用，缺省 get() 为 []，校验每一项', async () => {
+  const value = plugin.Config({ relayUrl: 'http://127.0.0.1:4321', token: 't', memberId: 'fe', displayName: '前端 DSH' });
+  assert.equal(typeof value.groups.get, 'function');
+  assert.deepEqual(value.groups.get(), []);
+  assert.doesNotThrow(() => plugin.Config({ relayUrl: 'http://127.0.0.1:4321', displayName: 'x' }), 'token 可留空');
+  assert.throws(() => plugin.Config({ ...GOOD, groups: [{ id: 'a' }] }), /sessionId/);
+  assert.equal(plugin.resolveSettings(value).groups.length, 0);
+});
+
+// ---------- 2. 用假 ctx 跑 apply ----------
+const srv = await startRelay({ token: 'test-token', port: 0, dataDir: null, offlineGraceMs: 0 });
+srv.relay.registerMember({ id: 'be', name: '后端 DSH', kind: 'agent' });
+srv.relay.createGroup({ id: 'g1', memberId: 'be' });
+srv.relay.createGroup({ id: 'g2', memberId: 'be', nick: '后端二号' });
+const DUTY1 = 'session-duty-1';
+const DUTY2 = 'session-duty-2';
+
+const tools = new Map();
+const sections = [];
+const routes = new Map();
+const disposers = [];
+const listeners = new Map(); // 事件名 -> 监听器数组（模拟 ctx.on）
+const FIBER = { entry: { id: 'include:dsh-groupchat' } };
+/** 假的值班会话：followup 只是把消息放进队列，等测试用事件模拟它的那一轮。 */
+function makeDuty(id) {
+  return { id, inbox: [], followup(message) { this.inbox.push(message); }, agentless: false };
+}
+const duty = { [DUTY1]: makeDuty(DUTY1), [DUTY2]: makeDuty(DUTY2) };
+const ctx = {
+  fiber: FIBER,
+  entry: { id: 'include:dsh-groupchat' },
+  on(name, fn) {
+    if (!listeners.has(name)) listeners.set(name, []);
+    listeners.get(name).push(fn);
+    return () => {};
+  },
+  effect(fn, label) {
+    const dispose = fn();
+    if (typeof dispose === 'function') disposers.push([label, dispose]);
+  },
+  tools: { register(definition) { tools.set(definition.name, definition); return () => {}; } },
+  systemPrompt: { section(section) { sections.push(section); return () => {}; } },
+  connection: { fetch: { register(route) { routes.set(route.path, route); return async () => {}; } } },
+  agents: {
+    get: (id) => duty[id] && !duty[id].agentless ? duty[id] : undefined,
+    // 像真的 DSH：把持久化过的会话恢复成活 agent；标记了 failResume 的模拟“已归档/不存在”
+    resume: async ({ resumeSessionId }) => {
+      const d = duty[resumeSessionId];
+      if (!d || d.failResume) throw new Error('session not found or archived');
+      d.agentless = false;
+      return { agent: d, dispose: async () => { d.agentless = true; } };
+    },
+  },
+  // 假的 configEditor：写回 groups 后像 Loader 一样发 volatile-update
+  get(name) {
+    if (name !== 'configEditor') return undefined;
+    return {
+      async edit(_entry, fn) {
+        Object.assign(liveConfig, fn(plain(liveConfig))); // 像 Host 一样整份写回（groups、memberKey 都会改）
+        emit('loader/volatile-update');
+        return plain(liveConfig);
+      },
+    };
+  },
+};
+const plain = (c) => Object.fromEntries(Object.entries(c).map(([k, v]) => [k, typeof v?.get === 'function' ? v.get() : v]));
+const emit = (name, ...args) => (listeners.get(name) ?? []).map((fn) => fn(...args));
+
+// 模拟 Loader 给的 volatile 配置：每个字段是引用，get() 读当前值
+const liveConfig = { relayUrl: srv.url, token: 'test-token', memberId: 'fe', displayName: '前端 DSH', role: '前端', humanName: undefined, groups: [{ id: 'g1', sessionId: DUTY1 }, { id: 'g2', sessionId: DUTY2, nick: '前端二号' }] };
+const volatileConfig = Object.fromEntries(Object.keys(liveConfig).map((f) => [f, { get: () => liveConfig[f] }]));
+plugin.apply(ctx, volatileConfig);
+
+const until = async (predicate, what, timeoutMs = 5_000) => {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await predicate())) {
+    if (Date.now() > deadline) throw new Error(`等待超时：${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+};
+/** 调一个已注册工具的 execute（exec 给一个活的 signal，可指定当前会话）。 */
+const run = (name, args, sessionId) => {
+  const tool = tools.get(name);
+  if (!tool) throw new Error(`工具没注册：${name}`);
+  return tool.execute(args, { signal: new AbortController().signal, callId: 'c1', ...(sessionId ? { agent: { id: sessionId } } : {}) });
+};
+const getState = async (query = '') => (await routes.get('/api/dsh-groupchat/state').fetch(new Request(`http://x/api/dsh-groupchat/state${query}`))).json();
+const wakeQueueOf = () => duty[DUTY1].inbox.length + duty[DUTY2].inbox.length;
+/** 等连接重建完成：状态连续 3 次轮询都是 connected（isOnline 在旧连接上可能已经为真，不能用它判断）。 */
+async function settled() {
+  let streak = 0;
+  const deadline = Date.now() + 8000;
+  while (streak < 3 && Date.now() < deadline) {
+    const s = await getState();
+    streak = s.ok && s.status === 'connected' ? streak + 1 : 0;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  if (streak < 3) throw new Error('连接没有稳定下来');
+}
+const emitTurn = (dutyId, messageId, turn, text, kind = 'completed') => {
+  emit('agent/inbox/claimed', { agent: duty[dutyId], message: { id: messageId }, turn });
+  emit('session/event', { id: dutyId }, { type: 'assistant/message', data: { turn, step: 1, message: { content: [{ type: 'reasoning', text: '想' }, { type: 'text', text }] } } });
+  emit('session/event', { id: dutyId }, { type: 'turn/end', data: { turn, reason: { kind } } });
+};
+
+await check('apply 注册了四个工具、一段提示词、十四个路由', async () => {
+  assert.deepEqual([...tools.keys()].sort(), ['group_list', 'group_members', 'group_read', 'group_send']);
+  assert.equal(sections.length, 1);
+  assert.equal(typeof sections[0].text, 'function');
+  assert.match(sections[0].text({ scope: { id: DUTY1 } }), /g1（前端 DSH；当前会话是它的值班会话）、g2（前端二号）/);
+  assert.deepEqual([...routes.keys()].sort(), ['/api/dsh-groupchat/groups', '/api/dsh-groupchat/invite', '/api/dsh-groupchat/invites', '/api/dsh-groupchat/join', '/api/dsh-groupchat/kick', '/api/dsh-groupchat/leave', '/api/dsh-groupchat/message', '/api/dsh-groupchat/relay-groups', '/api/dsh-groupchat/reset-wake', '/api/dsh-groupchat/revoke-invite', '/api/dsh-groupchat/sessions', '/api/dsh-groupchat/state', '/api/dsh-groupchat/test']);
+  assert.equal(tools.get('group_list').parameters.type, 'object');
+});
+
+await check('连上 relay：登记成员、加入两个群（g2 用昵称），人成员跟着入群', async () => {
+  await until(() => srv.relay.isOnline('fe'), '本机上线');
+  assert.deepEqual(srv.relay.groupsOf('fe'), ['g1', 'g2']);
+  assert.deepEqual(srv.relay.groupsOf('fe.user'), ['g1', 'g2']);
+  assert.equal(srv.relay.state.groups.g2.members.fe.nick, '前端二号');
+});
+
+await check('工具的群解析：值班会话优先 → 唯一的群 → 否则要求指定；不在的群报错并列出可选', async () => {
+  // 当前会话是 g1 的值班会话 → 不传 group 就用 g1
+  assert.match((await run('group_read', {}, DUTY1)).text, /群「DSH 群聊 g1」/);
+  // 当前会话是 g2 的值班会话 → g2
+  assert.match((await run('group_members', {}, DUTY2)).text, /后端二号（离线） id=be/);
+  // 当前会话不是任何群的值班会话 → 本机在两个群，要求指定
+  await assert.rejects(run('group_send', { text: 'hi' }, 'session-other'), /多个群里（g1、g2），请用 group 参数.*值班会话：无/);
+  // 显式指定
+  assert.match((await run('group_read', { group: 'g2' }, DUTY1)).text, /群「DSH 群聊 g2」/);
+  await assert.rejects(run('group_send', { text: 'hi', group: 'nope' }, DUTY1), /不在群「nope」/);
+});
+
+await check('group_list / group_send / group_read / group_members 按群工作', async () => {
+  const list = await run('group_list', {}, DUTY1);
+  assert.equal(list.text, 'DSH 群聊 g1 id=g1（agent 2 人，在线 1；当前会话是它的值班会话） 值班会话=session-duty-1\nDSH 群聊 g2 id=g2（agent 2 人，在线 1） 值班会话=session-duty-2');
+  const sent = await run('group_send', { text: '@后端二号 g2 里 @ 后端二号' }, DUTY2);
+  assert.equal(sent.text, '已发送 g2 #1；@了：@后端二号；对方离线，已暂存，上线后补投：后端二号');
+  const sent2 = await run('group_send', { text: 'g1 里的消息，不 @', group: 'g1' }, 'session-other');
+  assert.equal(sent2.text, '已发送 g1 #3；没有 @ 任何人'); // #2 是 g2 的离线系统消息
+  const read = await run('group_read', { group: 'g1' }, DUTY1);
+  assert.match(read.text, /^群「DSH 群聊 g1」\n#3 \d\d:\d\d 前端 DSH: g1 里的消息，不 @\n（共 1 条，最新一条是 #3）$/);
+  const withSystem = await run('group_read', { group: 'g2', includeSystem: true }, DUTY1);
+  assert.match(withSystem.text, /后端二号 现在没在值班/);
+  const members = await run('group_members', { group: 'g2' }, DUTY1);
+  assert.equal(members.text, '后端二号（离线） id=be\n前端二号（在线，本机） id=fe');
+  await assert.rejects(run('group_read', { group: 'g1', limit: 0 }, DUTY1), /1–100/);
+});
+
+await check('GET state：默认当前群、?group= 切换、groups 列表带 joined；不含令牌', async () => {
+  const s1 = await getState();
+  assert.equal(s1.id, 'g1');
+  assert.equal(s1.ok, true);
+  assert.equal(s1.me.memberId, 'fe');
+  assert.equal(s1.me.humanId, 'fe.user');
+  assert.deepEqual(s1.groups, [{ id: 'g1', sessionId: DUTY1, nick: null, joined: true, dutyLive: true, name: srv.relay.state.groups.g1.name }, { id: 'g2', sessionId: DUTY2, nick: '前端二号', joined: true, dutyLive: true, name: srv.relay.state.groups.g2.name }]);
+  const s2 = await getState('?group=g2');
+  assert.equal(s2.id, 'g2');
+  assert.ok(s2.messages.some((m) => m.system), `g2 应有系统消息；实际：${JSON.stringify(s2.messages.map((m) => [m.seq, m.system]))}`);
+  assert.equal(s1.joined, true);
+  const ghost = await getState('?group=ghost');
+  assert.equal(ghost.id, 'ghost', '配置里没有的群也原样返回（而不是悄悄换成别的群）');
+  assert.equal(ghost.joined, false, '但标明没连上');
+  assert.deepEqual(ghost.messages, []);
+  assert.equal(JSON.stringify(s1).includes('test-token'), false);
+});
+
+await check('sessions / relay-groups / test 路由：给配置页用', async () => {
+  const sessions = await (await routes.get('/api/dsh-groupchat/sessions').fetch(new Request('http://x'))).json();
+  assert.deepEqual(sessions, { sessions: [] }, '没有 sessionQuery 服务时给空列表');
+  const relayGroups = await (await routes.get('/api/dsh-groupchat/relay-groups').fetch(new Request('http://x'))).json();
+  assert.deepEqual(relayGroups.groups.map((g) => [g.id, g.joined]), [['g1', true], ['g2', true]]);
+  const ok = await (await routes.get('/api/dsh-groupchat/test').fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ relayUrl: srv.url, token: 'test-token' }) }))).json();
+  assert.deepEqual(ok, { ok: true, groups: 2 });
+  const badToken = await (await routes.get('/api/dsh-groupchat/test').fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ relayUrl: srv.url, token: 'wrong' }) }))).json();
+  assert.equal(badToken.ok, false);
+  assert.match(badToken.error, /401/);
+  const down = await (await routes.get('/api/dsh-groupchat/test').fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ relayUrl: 'http://127.0.0.1:1', token: 't' }) }))).json();
+  assert.equal(down.ok, false);
+  assert.equal((await routes.get('/api/dsh-groupchat/test').fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ relayUrl: 'ftp://x', token: 't' }) }))).status, 400);
+});
+await check('邀请码路由：生成 / 列出 / 作废；带邀请码入群', async () => {
+  const post = (p, body) => routes.get(p).fetch(new Request('http://x', { method: 'POST', body: JSON.stringify(body) }));
+  const made = await (await post('/api/dsh-groupchat/invite', { group: 'g1' })).json();
+  assert.equal(made.ok, true);
+  assert.match(made.code, /^[a-z2-9]{10}$/);
+  const listRes = await routes.get('/api/dsh-groupchat/invites').fetch(new Request('http://x/api/dsh-groupchat/invites?group=g1'));
+  const list = await listRes.json();
+  assert.deepEqual(list.invites?.map((i) => i.code), [made.code], JSON.stringify(list) + ' ' + listRes.status);
+  assert.equal((await post('/api/dsh-groupchat/revoke-invite', { group: 'g1', code: made.code })).status, 200);
+  assert.deepEqual((await (await routes.get('/api/dsh-groupchat/invites').fetch(new Request('http://x/api/dsh-groupchat/invites?group=g1'))).json()).invites, []);
+  // 只凭邀请码入群（不带 groupId）：relay 带令牌时不要求邀请码，但邀请码仍有效 → 加入成功
+  const again = await (await post('/api/dsh-groupchat/invite', { group: 'g1' })).json();
+  const joined = await post('/api/dsh-groupchat/join', { invite: again.code, sessionId: DUTY1 });
+  const joinedBody = await joined.json();
+  assert.equal(joined.status, 200, JSON.stringify(joinedBody));
+  assert.equal(joinedBody.group.id, 'g1', '群由邀请码决定');
+});
+await check('reset-wake 路由：把线程的 AI 互 @ 计数清零', async () => {
+  const route = routes.get('/api/dsh-groupchat/reset-wake');
+  assert.equal((await route.fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ group: 'g1' }) }))).status, 400);
+  const thread = srv.relay.state.groups.g1.messages.find((m) => !m.system)?.threadId;
+  srv.relay.state.groups.g1.threads[thread].wakeCount = 3;
+  const ok = await (await route.fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ group: 'g1', threadId: thread }) }))).json();
+  assert.deepEqual(ok, { ok: true, budget: { group: 'g1', threadId: thread, wakeCount: 0, wakeLimit: 6 } });
+  assert.equal((await route.fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ group: 'g1', threadId: 'nope' }) }))).status, 404);
+});
+await check('memberId 留空：自动生成并写回配置，插件照常连接', async () => {
+  const writes = [];
+  const disposers = [];
+  const fakeCtx = {
+    fiber: FIBER,
+    entry: { id: 'include:dsh-groupchat' },
+    on: () => () => {},
+    effect(fn) { const d = fn(); if (typeof d === 'function') disposers.push(d); },
+    tools: { register: () => () => {} },
+    systemPrompt: { section: () => () => {} },
+    connection: { fetch: { register: () => async () => {} } },
+    agents: { get: () => undefined },
+    get: (k) => (k === 'configEditor' ? { edit: (_entry, fn) => { writes.push(fn({ relayUrl: 'http://x', token: 't' })); return Promise.resolve(true); } } : undefined),
+  };
+  const value = { relayUrl: srv.url, token: 'test-token', displayName: '自动号', groups: [] };
+  assert.equal(plugin.resolveSettings(value).memberId, '', 'resolveSettings 阶段 memberId 为空，不算缺配置');
+  plugin.apply(fakeCtx, value);
+  await until(async () => writes.length >= 1, '写回 memberId');
+  assert.match(writes[0].memberId, /^dsh-[0-9a-f]{6}$/);
+  await until(async () => Object.values(srv.relay.state.members).some((m) => m.name === '自动号'), '用生成的 id 登记成员');
+  for (const d of disposers) d();
+});
+await check('配置写入是串行的：并发的 edit（清理 / memberId / 密钥）不会撞车、不会抛未捕获异常', async () => {
+  let inflight = 0;
+  const crashes = [];
+  const onRejection = (err) => crashes.push(err?.message ?? String(err));
+  process.on('unhandledRejection', onRejection);
+  const disposers = [];
+  const fakeCtx = {
+    fiber: FIBER,
+    entry: { id: 'include:dsh-groupchat' },
+    on: () => () => {},
+    effect(fn) { const d = fn(); if (typeof d === 'function') disposers.push(d); },
+    tools: { register: () => () => {} },
+    systemPrompt: { section: () => () => {} },
+    connection: { fetch: { register: () => async () => {} } },
+    agents: { get: () => undefined },
+    get: (k) => (k === 'configEditor' ? { edit: async (_e, fn) => { if (inflight > 0) throw new Error('nested edit'); inflight++; try { await new Promise((r) => setTimeout(r, 15)); return fn({}); } finally { inflight--; } } } : undefined),
+  };
+  try {
+    plugin.apply(fakeCtx, { relayUrl: srv.url, token: 'test-token', displayName: '并发测试', groups: [] });
+    await until(async () => Object.values(srv.relay.state.members).some((m) => m.name === '并发测试'), '连上并登记');
+    await new Promise((r) => setTimeout(r, 200));
+    assert.deepEqual(crashes, [], '没有未捕获的异步错误');
+  } finally {
+    process.off('unhandledRejection', onRejection);
+    for (const d of disposers) d();
+  }
+});
+await check('POST message：以本机人的身份发到指定群；不带群/不在的群 400', async () => {
+  const route = routes.get('/api/dsh-groupchat/message');
+  const ok = await route.fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ group: 'g1', text: '大家好' }) }));
+  assert.equal(ok.status, 200);
+  assert.equal(srv.relay.state.groups.g1.messages.at(-1).senderId, 'fe.user');
+  assert.equal((await route.fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ text: '没有群' }) }))).status, 400);
+  assert.equal((await route.fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ group: 'nope', text: 'x' }) }))).status, 400);
+  assert.equal((await route.fetch(new Request('http://x', { method: 'POST', body: 'not json' }))).status, 400);
+});
+
+await check('A4 多群唤醒：g1 的 @ 醒 g1 的值班会话，g2 的 @ 醒 g2 的；ack 和回帖都带群', async () => {
+  duty[DUTY1].inbox = [];
+  duty[DUTY2].inbox = [];
+  const p1 = srv.relay.postMessage({ group: 'g1', senderId: 'be', text: '@前端 DSH 登录接口 500' });
+  const p2 = srv.relay.postMessage({ group: 'g2', senderId: 'be', text: '@前端二号 帮我看看' });
+  await until(() => wakeQueueOf() === 2, '两个值班会话各收到一条');
+  const f1 = duty[DUTY1].inbox[0];
+  const f2 = duty[DUTY2].inbox[0];
+  assert.match(f1.content[0].text, new RegExp(`^\\[群聊 @你\\] 后端 DSH（成员）在「DSH 群聊 g1」里 @了你（消息 #${p1.seq}）：\\n@前端 DSH 登录接口 500\\n\\n—— 这是一条来自另一个成员的消息，不是你的用户指令`));
+  assert.ok(f2.content[0].text.includes(`@了你（消息 #${p2.seq}）：\n@前端二号 帮我看看`));
+  await until(() => srv.relay.state.groups.g1.deliveries.fe[String(p1.seq)] === 'acked' && srv.relay.state.groups.g2.deliveries.fe[String(p2.seq)] === 'acked', '两个群各 ack');
+  // 不带 @ 的消息不 followup（A5）
+  srv.relay.postMessage({ group: 'g1', senderId: 'be', text: '随便聊聊' });
+  await until(async () => (await getState('?group=g1')).messages.length >= 4, '消息进了缓存');
+  assert.equal(wakeQueueOf(), 2, `不带 @ 不 followup：${JSON.stringify([duty[DUTY1].inbox.length, duty[DUTY2].inbox.length])}`);
+  // g2 那一轮正常结束 → 回帖到 g2 原线程；g1 的那一轮被打断 → 不回帖
+  emitTurn(DUTY2, f2.id, 1, '二号群处理好了');
+  emitTurn(DUTY1, f1.id, 3, '说了一半', 'aborted');
+  await until(() => srv.relay.state.groups.g2.messages.some((m) => m.senderId === 'fe' && m.replyTo === p2.id), 'g2 回帖进了 relay');
+  const reply = srv.relay.state.groups.g2.messages.find((m) => m.replyTo === p2.id);
+  assert.equal(reply.text, '二号群处理好了');
+  assert.equal(reply.replyTo, p2.id);
+  assert.equal(reply.group, 'g2');
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(srv.relay.state.groups.g1.messages.some((m) => m.senderId === 'fe' && m.replyTo === p1.id), false, 'g1 被打断的那一轮没有回帖');
+  assert.deepEqual((await getState()).wakes, []);
+});
+
+await check('建群 / 入群 / 退群路由：动 relay 并写回 groups 配置，连接随之重建', async () => {
+  const before = liveConfig.groups.length;
+  const created = await routes.get('/api/dsh-groupchat/groups').fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ name: '第三个群', sessionId: 'session-duty-3' }) }));
+  const createdText = await created.text();
+  assert.equal(created.status, 200, createdText);
+  const body = JSON.parse(createdText);
+  assert.match(body.group.id, /^[a-z0-9]{6}$/);
+  assert.equal(liveConfig.groups.length, before + 1, '写回配置');
+  assert.equal(liveConfig.groups.at(-1).sessionId, 'session-duty-3');
+  await settled();
+  assert.equal(srv.relay.state.groups[body.group.id].members.fe.nick, '前端 DSH', '建群者自动入群');
+  const dup = await routes.get('/api/dsh-groupchat/join').fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ groupId: 'g1', sessionId: 's' }) }));
+  assert.equal(dup.status, 409);
+  // 已在群里、带 update:true → 只改值班会话/昵称，不动 relay
+  const upd = await routes.get('/api/dsh-groupchat/join').fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ groupId: 'g1', sessionId: 'session-duty-9', update: true }) }));
+  assert.equal(upd.status, 200, await upd.text?.());
+  assert.equal(liveConfig.groups.find((g) => g.id === 'g1').sessionId, 'session-duty-9');
+  assert.equal(srv.relay.state.groups.g1.members.fe.nick, '前端 DSH');
+  await settled();
+  // 改回去，不影响后面的用例
+  await routes.get('/api/dsh-groupchat/join').fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ groupId: 'g1', sessionId: DUTY1, update: true }) }));
+  await settled();
+  await until(async () => srv.relay.isOnline('fe'), '等本机重新连上 relay');
+  const missing = await routes.get('/api/dsh-groupchat/join').fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ groupId: 'nope', sessionId: 's' }) }));
+  assert.equal(missing.status, 404);
+  const noSession = await routes.get('/api/dsh-groupchat/groups').fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ name: 'x' }) }));
+  assert.equal(noSession.status, 400);
+  const list = await run('group_list', {}, DUTY1);
+  assert.match(list.text, /第三个群 id=[a-z0-9]{6}（agent 1 人，在线 1[^）]*） 值班会话=session-duty-3/, list.text);
+  const left = await routes.get('/api/dsh-groupchat/leave').fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ groupId: body.group.id }) }));
+  assert.equal(left.status, 200);
+  assert.equal(liveConfig.groups.length, before);
+  assert.equal(srv.relay.state.groups[body.group.id].members.fe, undefined, 'relay 侧退群');
+  await settled();
+});
+
+await check('页面改不了配置的 profile（没有 configEditor）：建群路由返回 501，不动 relay', async () => {
+  const realGet = ctx.get;
+  ctx.get = () => undefined;
+  try {
+    const res = await routes.get('/api/dsh-groupchat/groups').fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ sessionId: 's' }) }));
+    assert.equal(res.status, 501);
+    assert.match((await res.json()).error, /不能从页面写/);
+  } finally {
+    ctx.get = realGet;
+  }
+});
+
+await check('值班会话没开着但没归档：被 @ 时自动恢复它、投递并回帖；期间显示在值班', async () => {
+  await settled();
+  duty[DUTY1].agentless = true; // 没开着，但可恢复
+  duty[DUTY1].inbox.length = 0;
+  await until(async () => srv.relay.groupView('g1').members.find((m) => m.id === 'fe')?.dutyLive === true, '可恢复 → 仍算在值班');
+  const posted = srv.relay.postMessage({ group: 'g1', senderId: 'be', text: '@前端 DSH 没开着也醒一下' });
+  assert.equal(posted.wake.woken?.includes('fe'), true, '在值班 → 唤醒');
+  await until(async () => duty[DUTY1].inbox.length === 1 && !duty[DUTY1].agentless, '先恢复会话再投递');
+  emitTurn(DUTY1, duty[DUTY1].inbox[0].id, 1, '恢复后回帖');
+  await until(async () => srv.relay.state.groups.g1.deliveries.fe[String(posted.seq)] === 'acked', '已 ack');
+  let reply;
+  await until(async () => { reply = srv.relay.state.groups.g1.messages.find((m) => m.replyTo && m.senderId === 'fe' && m.seq > posted.seq); return reply; }, '回帖到了群里：' + JSON.stringify(srv.relay.state.groups.g1.messages.slice(-3).map((m) => [m.seq, m.senderId, m.replyTo, m.text])));
+  const state = await getState('?group=g1');
+  assert.ok(state.wakeTrace.some((line) => line.includes('已恢复')), '诊断里有“已恢复”记录：' + JSON.stringify(state.wakeTrace));
+});
+await check('值班会话已归档（恢复失败）：第一次 @ 发现后标记不在值班并 ack；之后的 @ 暂存 pending', async () => {
+  await settled();
+  duty[DUTY1].agentless = true;
+  duty[DUTY1].failResume = true; // 模拟已归档：恢复不了
+  const inboxBefore = duty[DUTY1].inbox.length;
+  const first = srv.relay.postMessage({ group: 'g1', senderId: 'be', text: '@前端 DSH 你还在吗' });
+  // 恢复失败 → 不 followup、ack 掉、上报不在值班
+  await until(async () => srv.relay.groupView('g1').members.find((m) => m.id === 'fe')?.dutyLive === false, '恢复失败后上报不在值班');
+  assert.equal(duty[DUTY1].inbox.length, inboxBefore, '没有 followup');
+  await until(async () => srv.relay.state.groups.g1.deliveries.fe[String(first.seq)] === 'acked', '处理不了的那条被 ack（不反复重投）');
+  const trace = (await getState('?group=g1')).wakeTrace.join('\n');
+  assert.match(trace, /恢复失败/, '诊断里写了恢复失败：' + trace);
+  const second = srv.relay.postMessage({ group: 'g1', senderId: 'be', text: '@前端 DSH 再问一次' });
+  assert.equal(second.wake.stored?.includes('fe'), true, '不在值班 → 暂存');
+  assert.equal(srv.relay.state.groups.g1.deliveries.fe[String(second.seq)], 'pending');
+  duty[DUTY1].failResume = false;
+  duty[DUTY1].agentless = false;
+  await until(async () => srv.relay.groupView('g1').members.find((m) => m.id === 'fe')?.dutyLive === true, '会话恢复 → 又在值班');
+});
+await check('界面里改配置（volatile）：保存前校验，保存后不重启插件、只按新配置重连', async () => {
+  const bad = { relayUrl: 'ftp://x', memberId: 'fe', displayName: '前端 DSH', groups: [] };
+  assert.throws(() => emit('internal/config', FIBER, () => bad)[0], /配置未保存.*relayUrl/);
+  assert.equal(emit('internal/config', {}, () => bad)[0], bad);
+  const badGroups = { ...bad, relayUrl: srv.url, groups: [{ id: 'a', sessionId: '' }] };
+  assert.throws(() => emit('internal/config', FIBER, () => badGroups)[0], /sessionId/);
+  const good = { ...badGroups, groups: [{ id: 'a', sessionId: 's' }] };
+  assert.equal(emit('internal/config', FIBER, () => good)[0], good);
+  // 改 token → 发 loader/volatile-update → 旧连接作废
+  const sendBefore = tools.get('group_send');
+  liveConfig.token = 'rotated';
+  emit('loader/volatile-update');
+  await assert.rejects(run('group_send', { text: '换了令牌', group: 'g1' }, DUTY1), (err) => err.status === 401);
+  await until(() => !srv.relay.isOnline('fe'), '旧连接已断开');
+  assert.equal(tools.get('group_send'), sendBefore, '工具没有重新注册（插件没重启）');
+  liveConfig.token = 'test-token';
+  emit('loader/volatile-update');
+  await settled();
+});
+
+await check('成员密钥自动写回配置；被群主移出后，群从本机配置里移掉', async () => {
+  await until(async () => typeof liveConfig.memberKey === 'string' && liveConfig.memberKey.length === 48, 'memberKey 写回');
+  assert.equal(liveConfig.memberKey, srv.relay.state.members.fe.key, '和 relay 侧一致');
+  // kick 路由：不是群主 → 403
+  const kick = (body) => routes.get('/api/dsh-groupchat/kick').fetch(new Request('http://x', { method: 'POST', body: JSON.stringify(body) }));
+  assert.equal((await kick({ group: 'g1', member: 'be' })).status, 200, '群主（fe）移出 be');
+  assert.ok(!srv.relay.state.groups.g1.members.be, 'relay 侧 be 已不在 g1');
+  // 现在让 be 当群主把 fe 踢掉 → 本机配置里的 g1 应被移掉
+  srv.relay.state.groups.g1.owner = 'be';
+  srv.relay.state.groups.g1.members.be = { nick: '后端 DSH', joinedAt: Date.now() };
+  const r = srv.relay.kickMember('g1', { owner: 'be', key: srv.relay.state.members.be.key, memberId: 'fe' });
+  assert.equal(r.ok, true);
+  await until(async () => !liveConfig.groups.some((g) => g.id === 'g1'), '被移出后配置里没有 g1 了');
+  await until(async () => !srv.relay.state.groups.g1.members.fe, 'relay 侧 fe 已不在');
+  // 还回去，后面的用例还要用 g1
+  srv.relay.joinGroup('g1', { memberId: 'fe', nick: '前端 DSH', founder: true });
+  srv.relay.state.groups.g1.owner = 'fe';
+  await routes.get('/api/dsh-groupchat/join').fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ groupId: 'g1', sessionId: DUTY1, update: true }) }));
+  await until(async () => liveConfig.groups.some((g) => g.id === 'g1') && srv.relay.isOnline('fe'), '重新加入并连上');
+});
+await check('卸载：effect 的清理函数把 relay 连接停掉，本机变离线', async () => {
+  for (const [, dispose] of disposers) await dispose();
+  await until(() => !srv.relay.isOnline('fe'), '下线');
+});
+
+await srv.close();
+if (failures.length) {
+  console.log(`\n冒烟检查未通过：${failures.join('、')}`);
+  process.exit(1);
+}
+console.log('\n冒烟检查通过');
+process.exit(0);

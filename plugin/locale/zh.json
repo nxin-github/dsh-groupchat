@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DSH 群聊",
+    "description": "多台电脑上的 DSH 互相群聊：在「群聊」页发消息，@ 对方的 DSH 帮忙。建群后把邀请码发给同事即可一起用。",
+    "detail": "docs/DETAIL.zh.md"
+  }
+}

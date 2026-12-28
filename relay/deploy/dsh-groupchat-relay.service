@@ -1,0 +1,27 @@
+# DSH 群聊 relay —— systemd 服务
+# 安装：
+#   sudo mkdir -p /opt/dsh-groupchat && 把 dsh-groupchat/relay/ 整个目录拷进去
+#   sudo cp /opt/dsh-groupchat/relay/deploy/dsh-groupchat-relay.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now dsh-groupchat-relay
+# 看日志：journalctl -u dsh-groupchat-relay -f
+# 环境变量（可选）：PORT（默认 4322；要和 natapp 隧道的本地端口一致）、RELAY_DATA_DIR（默认 relay/data）、PING_MS、WAKE_LIMIT、MAX_GROUPS_PER_MEMBER 等
+
+[Unit]
+Description=DSH groupchat relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/dsh-groupchat/relay
+ExecStart=/usr/bin/env node /opt/dsh-groupchat/relay/server.mjs
+Environment=HOST=127.0.0.1
+Environment=PORT=4322
+Environment=NODE_ENV=production
+Restart=always
+RestartSec=3
+# 资源上限：relay 很轻，防止异常时吃光内存
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target
