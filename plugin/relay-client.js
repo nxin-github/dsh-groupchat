@@ -98,6 +98,8 @@ export function createRelayClient(options) {
   const { relayUrl, token, memberId, displayName, humanName, groups = [] } = options;
   const installKey = typeof options.installKey === 'string' ? options.installKey : '';
   // 端到端加密钩子（由 Host 提供；没有就按明文工作，兼容老版本）
+  /** 连上/重连上 relay 时回调：Host 借此把值班状态重新对账一次 */
+  const onConnected = typeof options.onConnected === 'function' ? options.onConnected : () => {};
   const enc = {
     /** 加密正文 → { text, keyId }；没有群密钥返回 null（发明文） */
     encryptFor: options.encryptFor ?? (() => null),
@@ -469,6 +471,7 @@ export function createRelayClient(options) {
           bucket(g.id).name = g.name ?? bucket(g.id).name;
         }
         emitChange();
+        onConnected(); // relay 侧的在线/值班状态在重连后是空的，让 Host 重新上报
         break;
       case 'ping':
         // 应用层心跳：立刻回 pong，证明这条连接还活着

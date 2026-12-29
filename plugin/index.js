@@ -299,6 +299,7 @@ export function apply(ctx, config) {
       log,
       memberKey: settings.memberKey,
       installKey: identity?.installId ?? '',
+      onConnected: () => dutyTick(),
       pubKey: identity?.keypair?.pub ?? null,
       onKeyEnvelope,
       encryptFor: async (groupId, text) => {
@@ -436,6 +437,11 @@ export function apply(ctx, config) {
   // 值班状态：会话开/关时上报 relay，群里的“在线”才会跟着变
   ctx.effect(() => {
     const last = new Map();
+    // 重连后 relay 侧的值班状态是空的：清掉“上次上报值”，下一次 tick 会重新上报
+    dutyTick = () => {
+      last.clear();
+      tick();
+    };
     const tick = () => {
       const rt0 = runtime;
       if (!rt0) return;

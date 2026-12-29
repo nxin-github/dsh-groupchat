@@ -541,6 +541,15 @@ await check('值班会话没开着但没归档：被 @ 时自动恢复它、投�
   const state = await getState('?group=g1');
   assert.ok(state.wakeTrace.some((line) => line.includes('已恢复')), '诊断里有“已恢复”记录：' + JSON.stringify(state.wakeTrace));
 });
+await check('断线重连后值班状态重新上报（relay 重启/断网后群里的“在线”要能恢复）', async () => {
+  const view = () => srv.relay.groupView('g1').members.find((m) => m.id === 'fe');
+  assert.equal(view().dutyLive, true, '重连前值班中');
+  // 把 relay 侧的值班标记清掉 = relay 重启后的空状态；然后掐断所有连接逼客户端重连
+  for (const g of Object.values(srv.relay.state.groups)) if (g.members.fe) g.members.fe.dutyLive = false;
+  srv.server.closeAllConnections();
+  await until(async () => srv.relay.isOnline('fe') === false, '已断开');
+  await until(async () => view().dutyLive === true, '重连后重新上报值班中');
+});
 await check('值班会话已归档（恢复失败）：第一次 @ 发现后标记不在值班并 ack；之后的 @ 暂存 pending', async () => {
   await settled();
   duty[DUTY1].agentless = true;
