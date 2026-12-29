@@ -421,7 +421,7 @@ export function apply(ctx, config) {
         const queue = pendingReconcile; pendingReconcile = [];
         for (const id of queue) void reconcileKeys(id).catch((err) => log('warn', `dsh-groupchat: 群 ${id} 密钥对账失败：${err?.message ?? err}`));
       },
-      pubKey: identity?.keypair?.pub ?? null,
+      get pubKey() { return identity?.keypair?.pub ?? null; }, // 现取：老身份的密钥对是异步生成的，建连时可能还没有
       onKeyEnvelope,
       ensureFile,
       encryptFor: async (groupId, text) => {

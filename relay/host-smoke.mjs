@@ -752,3 +752,16 @@ await check('ensureGroupKey 并发安全：同时多次调用只生成一把 0 �
   assert.equal(Object.keys(st.groups.raceg.keys).join(), '0', '只有一把 0 号密钥');
   disposers.forEach((d) => d());
 });
+
+await check('老身份（密钥对异步补生成）重连时也会把公钥登记到 relay', async () => {
+  const st = { identity: { me: { memberId: 'legacy9', memberKey: '', installId: 'a'.repeat(32) } }, groups: {} }; let unit = null;
+  const kv = { open: async () => (unit ??= { loadAll: async () => ({ tables: structuredClone(st), global: undefined }), putRecord: async (t, k, v) => { st[t][k] = structuredClone(v); }, deleteRecord: async () => {}, setGlobal: async () => {}, close: async () => {} }) };
+  const storage = { backend: { names: () => ['json'], get: () => ({ kv }) } };
+  srv.relay.registerMember({ id: 'legacy9', name: '老身份' });
+  const disposers = [];
+  const c = { fiber: FIBER, entry: { id: 'include:dsh-groupchat' }, on: () => () => {}, effect(fn) { const d = fn(); if (typeof d === 'function') disposers.push(d); }, tools: { register: () => () => {} }, systemPrompt: { section: () => () => {} }, connection: { fetch: { register: () => async () => {} } }, agents: { get: () => undefined, resume: async () => { throw new Error('no'); } }, get: (k) => (k === 'configEditor' ? { edit: async (_e, fn) => { fn({}); return true; } } : k === 'storage' ? storage : undefined) };
+  plugin.apply(c, { relayUrl: srv.url, token: 'test-token', memberId: 'legacy9', displayName: '老身份', groups: [] });
+  await until(async () => st.identity.me.keypair?.pub, '密钥对已生成');
+  await until(async () => srv.relay.state.members.legacy9.pubKey, '重连登记带上了公钥');
+  disposers.forEach((d) => d());
+});

@@ -110,7 +110,8 @@ export function createRelayClient(options) {
     onKeyEnvelope: options.onKeyEnvelope ?? (() => {}),
     /** 用邀请码包群密钥 → 信封；没有密钥返回 null */
     wrapForInvite: options.wrapForInvite ?? (() => null),
-    pubKey: options.pubKey ?? null,
+    /** 每次登记现取身份公钥（老身份的密钥对是异步生成的，建连时可能还没有） */
+    readPubKey: () => { const v = options.pubKey; return typeof v === 'function' ? v() : (v ?? null); },
     /** 把消息里的文件下载解密到本地，返回本地路径（没有就 null） */
     ensureFile: options.ensureFile ?? null,
   };
@@ -266,7 +267,7 @@ export function createRelayClient(options) {
   let key = options.memberKey ?? ''; // 成员密钥（特权操作用）
 
   async function registerMembers(signal) {
-    const reg = await request('POST', '/api/members', { id: memberId, name: displayName, kind: 'agent', ...(installKey ? { installKey } : {}), ...(key ? { key } : {}), ...(enc.pubKey ? { pubKey: enc.pubKey } : {}) }, signal);
+    const reg = await request('POST', '/api/members', { id: memberId, name: displayName, kind: 'agent', ...(installKey ? { installKey } : {}), ...(key ? { key } : {}), ...(() => { const pk = enc.readPubKey(); return pk ? { pubKey: pk } : {}; })() }, signal);
     if (typeof reg?.key === 'string' && reg.key) {
       key = reg.key; // 只在首次登记时发一次，交给 Host 存进配置
       onMemberKey?.(reg.key);
