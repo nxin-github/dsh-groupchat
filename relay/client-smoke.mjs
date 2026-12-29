@@ -305,3 +305,13 @@ await check('locale：zh/en 都是扁平字符串字典、键一致', () => {
     assert.ok(findAll(tree, (n) => n.type === 'span' && n.props.className === 'dsgc-mention').length >= 1, '人发的消息保留 @ 高亮');
     replyState = saved;
   });
+}
+
+delete globalThis.window;
+delete globalThis.fetch;
+if (failures.length) {
+  console.log(`\n冒烟检查未通过：${failures.join('、')}`);
+  process.exit(1);
+}
+console.log('\n冒烟检查通过');
+process.exit(0);
