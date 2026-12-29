@@ -408,6 +408,12 @@ export function createRelayClient(options) {
     return postMessage({ group, senderId, text: name ?? 'file', replyTo, file: { id: fileId, ...(Number.isSafeInteger(size) ? { size } : {}), ...(Number.isSafeInteger(keyId) ? { keyId } : {}) }, signal });
   }
 
+  /** 群主看 relay 上当前的密钥信封状态（对账用）。 */
+  async function keyEnvelopeState(group, signal) {
+    const view = await request('GET', `/api/groups/${encodeURIComponent(group)}/keys?memberId=${encodeURIComponent(memberId)}`, undefined, signal);
+    return view?.state ?? null;
+  }
+
   /** 群主换钥后分发：给每个留下的成员发用它公钥包好的新密钥信封。 */
   async function setKeyEnvelopes(group, { keyId, envelopes } = {}, signal) {
     return request('POST', `/api/groups/${encodeURIComponent(group)}/keys`, { owner: memberId, key, keyId, envelopes }, signal); // 密钥由 relay-client 自己带上，Host 不碰
@@ -706,6 +712,7 @@ export function createRelayClient(options) {
     joinByInvite,
     kick,
     setKeyEnvelopes,
+    keyEnvelopeState,
     whenDeciphered,
     setDutyLive,
     readMessages,

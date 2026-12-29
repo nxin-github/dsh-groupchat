@@ -351,7 +351,7 @@ export class Relay {
     const provesKey = typeof key === 'string' && key && existing?.key === key;
     const effectiveInstall = existing?.installKey ?? (existing ? (provesKey ? cleanInstall : undefined) : cleanInstall);
     const member = { id, name: cleanName, kind, ...(kind === 'human' && owner ? { owner } : {}), ...(effectiveInstall ? { installKey: effectiveInstall } : {}) };
-    if (pubKey && typeof pubKey === 'object' && pubKey.kty === 'EC' && pubKey.crv === 'P-256') member.pubKey = pubKey; // 换钥时给它包信封用
+    if (pubKey && typeof pubKey === 'object' && pubKey.kty === 'EC' && pubKey.crv === 'P-256') member.pubKey = pubKey; // 换钥/对账时给它包信封用（老成员重新登记时补上）
     // 密钥：新成员首次登记时生成并只在这时返回一次（特权操作要带它，防止冒充 id）。
     // 例外：带同一安装键再登记 = 同一台机器丢了密钥（重装/清配置），重发给它
     let storedKey = existing?.key;
@@ -1405,6 +1405,14 @@ async function handleRequest(req, res, ctx) {
     if (keyMatch) {
       const gid = decodeURIComponent(keyMatch[1]);
       if (keyMatch[2] === 'key' && req.method === 'GET') { respondJson(res, 200, { ok: true, ...(relay.keyEnvelopeFor(gid, url.searchParams.get('memberId') ?? '') ?? {}) }); return; }
+      if (keyMatch[2] === 'keys' && req.method === 'GET') {
+        const g = relay.state.groups[gid];
+        if (!g) { respondJson(res, 404, { error: 'unknown group' }); return; }
+        const viewer = url.searchParams.get('memberId') ?? '';
+        if (!g.members[viewer]) { respondJson(res, 403, { error: '只有群成员能看' }); return; }
+        respondJson(res, 200, { ok: true, state: g.owner === viewer ? { keyId: g.keyEnvelopes?.keyId ?? null, envelopes: Object.keys(g.keyEnvelopes?.envelopes ?? {}) } : null });
+        return;
+      }
       if (keyMatch[2] === 'keys' && req.method === 'POST') {
         const body = await readJson(req, maxBodyBytes);
         respondJson(res, 200, relay.setKeyEnvelopes(gid, { owner: String(body?.owner ?? ''), key: String(body?.key ?? ''), keyId: Number(body?.keyId), envelopes: body?.envelopes }));

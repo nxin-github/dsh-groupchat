@@ -205,7 +205,11 @@ await check('apply 注册了五个工具、一段提示词、十四个路由', a
   assert.deepEqual([...tools.keys()].sort(), ['group_list', 'group_members', 'group_read', 'group_send', 'group_send_file']);
   assert.equal(sections.length, 1);
   assert.equal(typeof sections[0].text, 'function');
-  assert.match(sections[0].text({ scope: { id: DUTY1 } }), /g1（前端 DSH；当前会话是它的值班会话）、g2（前端二号）/);
+  assert.match(sections[0].text({ scope: { id: DUTY1 } }), /g1（前端 DSH；当前会话是它的值班会话）、g2（前端二号）/, '值班会话看到群列表');
+  // 非值班会话：不再被说成"有群昵称"，但知道能用工具求助
+  const other = sections[0].text({ scope: { id: 'some-other-session' } });
+  assert.match(other, /不是任何群的值班会话：没有群昵称、不会被 @ 唤醒/, '其它会话知道自己不在群里：' + other);
+  assert.match(other, /group_send/, '仍知道可以用工具求助');
   assert.deepEqual([...routes.keys()].sort(), ['/api/dsh-groupchat/file', '/api/dsh-groupchat/groups', '/api/dsh-groupchat/invite', '/api/dsh-groupchat/invites', '/api/dsh-groupchat/join', '/api/dsh-groupchat/kick', '/api/dsh-groupchat/leave', '/api/dsh-groupchat/message', '/api/dsh-groupchat/relay-groups', '/api/dsh-groupchat/reset-wake', '/api/dsh-groupchat/revoke-invite', '/api/dsh-groupchat/sessions', '/api/dsh-groupchat/state', '/api/dsh-groupchat/test']);
   assert.equal(tools.get('group_list').parameters.type, 'object');
 });
@@ -686,5 +690,65 @@ await check('老群补密钥：配置是普通数组（真实 Host 的形态）�
   const stored = srv.relay.state.groups.oldgrp.messages.find((m) => m.file);
   assert.ok(stored?.enc, '文件消息是加密的：' + JSON.stringify(stored).slice(0, 120));
   fs.rmSync(tmp, { force: true });
+  disposers.forEach((d) => d());
+});
+
+await check('提示词按会话区分：值班会话看到完整规则；其它会话只知道自己能用工具求助，没有被说成"有群昵称"', async () => {
+  const duty = sections[0].text({ scope: { id: DUTY1 } });
+  assert.match(duty, /值班会话/);
+  assert.match(duty, /\[群聊 @你\]/, '值班会话知道唤醒消息长什么样');
+  const other = sections[0].text({ scope: { id: 'some-other-session' } });
+  assert.match(other, /不是任何群的值班会话：没有群昵称、不会被 @ 唤醒/, other);
+  assert.doesNotMatch(other, /值班会话：群里的成员 @ 本机昵称/, '不会把自己当值班会话');
+  assert.match(other, /group_send/, '仍知道可以用工具求助');
+});
+
+await check('密钥对账：两台机器各自给老群生成了不同的 0 号密钥（升级时的漏洞）→ 群主重连后把自己的密钥推给成员，成员按群主的密钥加解密，两边互通', async () => {
+  // 老群：升级前就存在，两台都是成员
+  const mkStorage = () => { const t = { identity: {}, groups: {} }; let unit = null; const kv = { open: async () => (unit ??= { loadAll: async () => ({ tables: structuredClone(t), global: undefined }), putRecord: async (tab, k, v) => { t[tab][k] = structuredClone(v); }, deleteRecord: async (tab, k) => { delete t[tab][k]; }, setGlobal: async () => {}, close: async () => {} }) }; return { storage: { backend: { names: () => ['json'], get: () => ({ kv }) } } }; };
+  const mkHost = (name, sessionId) => { const st = mkStorage(); const disposers = []; const toolsMap = new Map(); const c = { fiber: FIBER, entry: { id: 'include:dsh-groupchat' }, on: () => () => {}, effect(fn) { const d = fn(); if (typeof d === 'function') disposers.push(d); }, tools: { register: (tool) => { toolsMap.set(tool.name, tool); return () => {}; } }, systemPrompt: { section: () => () => {} }, connection: { fetch: { register: () => async () => {} } }, agents: { get: () => undefined, resume: async () => { throw new Error('no'); } }, get: (k) => (k === 'configEditor' ? { edit: async (_e, fn) => { fn({}); return true; } } : k === 'storage' ? st.storage : undefined) }; return { c, disposers, toolsMap, tables: st, stop: () => disposers.forEach((d) => d()) }; };
+  // 群主 A（本机）+ 成员 B，都是老群 old2 的人
+  srv.relay.registerMember({ id: 'own2', name: '群主二' });
+  srv.relay.createGroup({ id: 'old2', memberId: 'own2' });
+  srv.relay.registerMember({ id: 'mem2', name: '成员二' });
+  srv.relay.joinGroup('old2', { memberId: 'mem2', nick: '成员二' });
+  // 先让 B 自己起一次：它会给老群补一个自己的 0 号密钥（漏洞场景）
+  const B = mkHost('B');
+  plugin.apply(B.c, { relayUrl: srv.url, token: 'test-token', memberId: 'mem2', displayName: '成员二', groups: [{ id: 'old2', sessionId: DUTY2 }] });
+  await until(async () => B.tables.groups.old2?.keys?.[0], 'B 自己补了 0 号密钥');
+  await until(async () => srv.relay.state.members.mem2.pubKey, 'B 登记带公钥');
+  // 群主 A 启动：对账把 A 的密钥推给 B
+  const A = mkHost('A');
+  plugin.apply(A.c, { relayUrl: srv.url, token: 'test-token', memberId: 'own2', displayName: '群主二', groups: [{ id: 'old2', sessionId: DUTY1 }] });
+  await until(async () => srv.relay.state.groups.old2.keyEnvelopes?.envelopes?.mem2, '群主把密钥推给 B');
+  await until(async () => B.tables.groups.old2?.keys?.[srv.relay.state.groups.old2.keyEnvelopes.keyId] && B.tables.groups.old2?.keys?.[0] !== undefined && true, 'B 收到');
+  // B 的 0 号密钥应被群主的覆盖
+  const aKey = A.tables.groups.old2?.keys?.[0]; const bKey = B.tables.groups.old2?.keys?.[0];
+  for (let i = 0; i < 30 && aKey !== bKey; i++) { await new Promise((r) => setTimeout(r, 100)); }
+  assert.equal(B.tables.groups.old2.keys[0], A.tables.groups.old2.keys[0], 'B 的 0 号密钥以群主为准');
+  // B 用群主的密钥发消息 → A 能读成明文
+  const tmp = path.join(process.cwd(), 'dsh-smoke-old2.txt'); fs.writeFileSync(tmp, '对账后的文件');
+  await B.toolsMap.get('group_send_file').execute({ path: tmp, group: 'old2' }, {});
+  fs.rmSync(tmp, { force: true });
+  let read = null;
+  for (let i = 0; i < 30; i++) { read = await A.toolsMap.get('group_read').execute({ group: 'old2', limit: 10 }, {}); if (/对账后的文件/.test(String(read.text))) break; await new Promise((r) => setTimeout(r, 200)); }
+  assert.match(String(read.text), /对账后的文件/, 'A 读到 B 的明文：' + read.text);
+  A.stop(); B.stop();
+  rmSyncDir(process.cwd() + '/群文件');
+});
+function rmSyncDir(p) { try { fs.rmSync(p, { recursive: true, force: true }); } catch {} }
+
+await check('ensureGroupKey 并发安全：同时多次调用只生成一把 0 号密钥', async () => {
+  // 通过两次快速 apply 触发并发：同一群在启动循环和建连处同时补密钥
+  const st = { identity: {}, groups: {} }; let unit = null;
+  const kv = { open: async () => (unit ??= { loadAll: async () => ({ tables: structuredClone(st), global: undefined }), putRecord: async (t, k, v) => { st[t][k] = structuredClone(v); }, deleteRecord: async () => {}, setGlobal: async () => {}, close: async () => {} }) };
+  const storage = { backend: { names: () => ['json'], get: () => ({ kv }) } };
+  const disposers = [];
+  const c = { fiber: FIBER, entry: { id: 'include:dsh-groupchat' }, on: () => () => {}, effect(fn) { const d = fn(); if (typeof d === 'function') disposers.push(d); }, tools: { register: () => () => {} }, systemPrompt: { section: () => () => {} }, connection: { fetch: { register: () => async () => {} } }, agents: { get: () => undefined, resume: async () => { throw new Error('no'); } }, get: (k) => (k === 'configEditor' ? { edit: async (_e, fn) => { fn({}); return true; } } : k === 'storage' ? storage : undefined) };
+  srv.relay.registerMember({ id: 'race1', name: '并发' }); srv.relay.createGroup({ id: 'raceg', memberId: 'race1' });
+  plugin.apply(c, { relayUrl: srv.url, token: 'test-token', memberId: 'race1', displayName: '并发', groups: [{ id: 'raceg', sessionId: DUTY1 }] });
+  await until(async () => st.groups.raceg?.keys?.[0], '密钥生成');
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(Object.keys(st.groups.raceg.keys).join(), '0', '只有一把 0 号密钥');
   disposers.forEach((d) => d());
 });

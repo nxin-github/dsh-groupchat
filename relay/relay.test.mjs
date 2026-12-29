@@ -924,3 +924,18 @@ test('文件：成员上传密文 → 文件消息（正文可为空）→ 同�
   s.relay.sweep();
   assert.equal(s.relay.state.files[up.json.id], undefined, '过期文件被清掉');
 });
+
+test('老成员重新登记时补上公钥（之前 pubKey 永远是空，换钥/对账发不到它）', async (t) => {
+  const s = await bootRelay(t, { token: '' });
+  const call = callerOf(s);
+  await call('POST', '/api/members', { id: 'old9', name: '老' });
+  assert.equal(s.relay.state.members.old9.pubKey, undefined);
+  const { generateIdentity } = await import('../plugin/crypto.js');
+  const pub = (await generateIdentity()).pub;
+  await call('POST', '/api/members', { id: 'old9', name: '老', pubKey: pub });
+  assert.deepEqual(s.relay.state.members.old9.pubKey, pub, '重新登记补上了公钥');
+  // 对账用的状态接口：成员看自己的群 → 返回成员 id 列表（不含信封内容）
+  await call('POST', '/api/groups', { id: 'kg', memberId: 'old9' });
+  const st = await call('GET', '/api/groups/kg/keys?memberId=old9');
+  assert.deepEqual(st.json, { ok: true, state: { keyId: null, envelopes: [] } });
+});
