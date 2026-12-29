@@ -450,6 +450,7 @@ export function apply(ctx, config) {
     const controller = new AbortController();
     log('info', `dsh-groupchat: 连接 relay：成员 ${settings.memberId}（${settings.displayName}），群 ${settings.groups.map((g) => g.id).join('、') || '无'}，relay ${settings.relayUrl}`);
     void client.start(controller.signal);
+    for (const g of settings.groups) void ensureGroupKey(g.id); // 老群补密钥（升级到 1.2+ 后第一次连接时）
     runtime = { settings, client, controller, dispatcher, dutyOf };
     return runtime;
   }
@@ -470,7 +471,8 @@ export function apply(ctx, config) {
         identityStore = store;
         if (!store) return null;
         for (const [gid, rec] of Object.entries(await store.readGroups())) if (rec?.keys) groupKeys.set(gid, rec);
-        for (const g of config?.groups?.get?.() ?? []) if (g?.id) await ensureGroupKey(g.id);
+        const configured = typeof config?.groups?.get === 'function' ? config.groups.get() : config?.groups;
+        for (const g of Array.isArray(configured) ? configured : []) if (g?.id) await ensureGroupKey(g.id);
         return store.read();
       })
       .then(async (rec) => {

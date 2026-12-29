@@ -411,7 +411,10 @@ await check('A4 多群唤醒：g1 的 @ 醒 g1 的值班会话，g2 的 @ 醒 g2
   emitTurn(DUTY1, f1.id, 3, '说了一半', 'aborted');
   await until(() => srv.relay.state.groups.g2.messages.some((m) => m.senderId === 'fe' && m.replyTo === p2.id), 'g2 回帖进了 relay');
   const reply = srv.relay.state.groups.g2.messages.find((m) => m.replyTo === p2.id);
-  assert.equal(reply.text, '二号群处理好了');
+  assert.equal(reply.enc, true, '自动回帖是加密的');
+  // 自己读回来是明文
+  const read2 = await tools.get('group_read').execute({ group: 'g2', limit: 10 }, {});
+  assert.match(String(read2.text), /二号群处理好了/);
   assert.equal(reply.replyTo, p2.id);
   assert.equal(reply.group, 'g2');
   await new Promise((resolve) => setTimeout(resolve, 100));
@@ -666,3 +669,22 @@ if (failures.length) {
 }
 console.log('\n冒烟检查通过');
 process.exit(0);
+
+// 放在最后：普通数组配置（真实 Host 的形态）下的老群补密钥
+await check('老群补密钥：配置是普通数组（真实 Host 的形态）时，已有群也会生成密钥，之后发消息是加密的', async () => {
+  const st = { identity: {}, groups: {} }; let unit = null;
+  const kv = { open: async () => (unit ??= { loadAll: async () => ({ tables: structuredClone(st), global: undefined }), putRecord: async (t, k, v) => { st[t][k] = structuredClone(v); }, deleteRecord: async (t, k) => { delete st[t][k]; }, setGlobal: async () => {}, close: async () => {} }) };
+  const storage = { backend: { names: () => ['json'], get: () => ({ kv }) } };
+  const disposers = []; const toolsMap = new Map();
+  const c = { fiber: FIBER, entry: { id: 'include:dsh-groupchat' }, on: () => () => {}, effect(fn) { const d = fn(); if (typeof d === 'function') disposers.push(d); }, tools: { register: (tool) => { toolsMap.set(tool.name, tool); return () => {}; } }, systemPrompt: { section: () => () => {} }, connection: { fetch: { register: () => async () => {} } }, agents: { get: () => undefined, resume: async () => { throw new Error('no'); } }, get: (k) => (k === 'configEditor' ? { edit: async (_e, fn) => { fn({}); return true; } } : k === 'storage' ? storage : undefined) };
+  srv.relay.createGroup({ id: 'oldgrp', memberId: 'dutyold' }); // 升级前就存在的群（明文）
+  plugin.apply(c, { relayUrl: srv.url, token: 'test-token', memberId: 'dutyold', displayName: '老群成员', groups: [{ id: 'oldgrp', sessionId: DUTY2 }] }); // 普通数组配置
+  await until(async () => st.groups.oldgrp?.keys?.[0], '老群补了密钥');
+  await until(async () => srv.relay.isOnline('dutyold'), '上线');
+  const tmp = path.join(process.cwd(), 'dsh-smoke-old.txt'); fs.writeFileSync(tmp, '老群文件');
+  const sent = await toolsMap.get('group_send_file').execute({ path: tmp, group: 'oldgrp' }, {});
+  const stored = srv.relay.state.groups.oldgrp.messages.find((m) => m.file);
+  assert.ok(stored?.enc, '文件消息是加密的：' + JSON.stringify(stored).slice(0, 120));
+  fs.rmSync(tmp, { force: true });
+  disposers.forEach((d) => d());
+});
