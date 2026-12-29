@@ -504,6 +504,15 @@ select.dsgc-input{appearance:auto}
 
       /** 把消息文本按 @昵称 切开，命中成员昵称的片段加高亮。 */
       const formatSize = (n) => (!Number.isFinite(n) ? '' : n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
+      /** 身份存储诊断：一行，让用户和我都能看出持久化有没有生效 */
+      function identityLine(d) {
+        if (!d) return '';
+        if (d.error) return `身份存储异常：${String(d.error).split('\n')[0]}`;
+        if (d.store === 'pending') return '身份存储：正在初始化…';
+        if (d.store === 'none') return '身份存储：不可用（身份和群密钥只在内存里，重启会丢）';
+        const kp = d.identity?.keypair ? '密钥对✓' : '密钥对✗';
+        return `身份存储：${d.store === 'file' ? '文件' : 'DSH storage'} · ${kp} · 群密钥 ${d.groupKeys?.length ?? 0} 个${d.file ? ` · ${d.file}` : ''}`;
+      }
       function renderText(text, memberNames) {
         const sorted = [...memberNames].filter(Boolean).sort((a, b) => b.length - a.length);
         const re = mentionRegex(sorted);
@@ -1308,7 +1317,7 @@ select.dsgc-input{appearance:auto}
                 h(
                   'pre',
                   { className: 'dsgc-diag-body', role: 'log', 'aria-live': 'off' },
-                  (state?.wakeTrace ?? []).length ? (state?.wakeTrace ?? []).join('\n') : text('diagnosticsEmpty'),
+                  [identityLine(state?.identityDiag), (state?.wakeTrace ?? []).length ? (state?.wakeTrace ?? []).join('\n') : text('diagnosticsEmpty')].filter(Boolean).join('\n'),
                 ),
               ),
             ),

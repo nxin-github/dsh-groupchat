@@ -176,16 +176,17 @@ export function apply(ctx, config) {
    */
   let identity = null; // { memberId, memberKey, installId }
   let identityStore = null; // { put(rec) }
-  /** 启动诊断：身份存储走到哪一步了（页面「诊断」可见） */
-  const identityDiag = { store: 'pending', file: null, error: null };
   const randomHex = (bytes) => Array.from(crypto.getRandomValues(new Uint8Array(bytes))).map((b) => b.toString(16).padStart(2, '0')).join('');
 
+  /** 启动诊断：身份存储走到哪一步了（页面「诊断」可见） */
+  const identityDiag = { store: 'pending', file: null, error: null };
   /**
    * 身份 + 群密钥的持久化：插件自己的 JSON 文件（<profile>/dsh-groupchat/identity.json，权限 600）。
    * 不依赖 DSH 的 storage 服务——那是个可选 bundle，很多 profile 没装；之前拿不到就静默退回内存，
    * 导致身份/密钥对/群密钥从来没真正持久化过（每次重启换钥匙、公钥永远登记不上去）。
    */
   function fileStore() {
+    try {
     // 插件装在 <profile>/node_modules/@scope/pkg/index.js → profile 目录是上三层；不是这个布局（测试）就退到 ~/.dsh/dsh-groupchat
     const here = path.dirname(fileURLToPath(import.meta.url));
     const inProfile = path.basename(path.resolve(here, '..', '..')) === 'node_modules';
@@ -210,6 +211,10 @@ export function apply(ctx, config) {
       putGroup: (id, rec) => serialized(async () => { const d = await load(); d.groups[id] = rec; await save(d); }),
       deleteGroup: (id) => serialized(async () => { const d = await load(); delete d.groups[id]; await save(d); }),
     };
+    } catch (err) {
+      identityDiag.error = 'fileStore: ' + String(err?.stack ?? err);
+      throw err;
+    }
   }
   async function openIdentityStore() {
     // 优先 DSH storage（装了的话）；没有就用插件自己的文件
