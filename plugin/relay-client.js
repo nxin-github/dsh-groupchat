@@ -22,7 +22,6 @@ export const DEFAULT_READ_LIMIT = 30;
 /** SSE 空闲多久算断了（relay 每 3 秒 ping 一次） */
 export const IDLE_TIMEOUT_MS = 60_000;
 /** 普通 HTTP 请求的超时 */
-export const FILE_TIMEOUT_MS = 120_000; // 文件上传/下载给 2 分钟
 const REQUEST_TIMEOUT_MS = 10_000;
 const BASE_BACKOFF_MS = 2_000;
 const MAX_BACKOFF_MS = 30_000;
@@ -112,8 +111,6 @@ export function createRelayClient(options) {
     wrapForInvite: options.wrapForInvite ?? (() => null),
     /** 每次登记现取身份公钥（老身份的密钥对是异步生成的，建连时可能还没有） */
     readPubKey: () => { const v = options.pubKey; return typeof v === 'function' ? v() : (v ?? null); },
-    /** 把消息里的文件下载解密到本地，返回本地路径（没有就 null） */
-    ensureFile: options.ensureFile ?? null,
   };
   const INVITE_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
   const randomInvite = () => Array.from({ length: 10 }, () => INVITE_ALPHABET[Math.floor(Math.random() * INVITE_ALPHABET.length)]).join('');
@@ -236,29 +233,6 @@ export function createRelayClient(options) {
     return data;
   }
 
-  /** 二进制请求：上传（body 为 Uint8Array，JSON 响应）或下载（返回 Uint8Array）。 */
-  async function requestBytes(method, path, { body, signal, expectJson = false } = {}) {
-    let response;
-    try {
-      response = await fetchImpl(base + path, {
-        method,
-        headers: { ...headers, ...(body ? { 'content-type': 'application/octet-stream' } : {}) },
-        body,
-        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(FILE_TIMEOUT_MS)]) : AbortSignal.timeout(FILE_TIMEOUT_MS),
-      });
-    } catch (err) {
-      if (signal?.aborted) throw err;
-      throw new RelayError(`relay 不可达（${base}）：${failureReason(err)}`, 0);
-    }
-    if (!response.ok) {
-      let data = null;
-      try { data = await response.json(); } catch {}
-      throw new RelayError(describeRelayError(response.status, data), response.status);
-    }
-    if (expectJson) return response.json();
-    return new Uint8Array(await response.arrayBuffer());
-  }
-
   /**
    * 登记 agent 成员 + 人成员（人归属到 agent，会自动跟着入群）。
    * agent 成员登记失败会抛出（连接循环据此退避重试）；人成员登记失败只记日志，不拖垮连接——
@@ -346,15 +320,15 @@ export function createRelayClient(options) {
   /**
    * 往某个群发一条消息（agent 和人共用这一条路径，只是 senderId 不同）。
    */
-  async function postMessage({ group, senderId, text, replyTo = null, clientId = null, signal, file = null }) {
+  async function postMessage({ group, senderId, text, replyTo = null, clientId = null, signal }) {
     if (!group) throw new RelayError('发消息要指定群');
     const clean = typeof text === 'string' ? text.trim() : '';
-    if (!clean && !file) throw new RelayError('消息内容不能为空');
+    if (!clean) throw new RelayError('消息内容不能为空');
     if (clean.length > MAX_TEXT_LENGTH) throw new RelayError(`消息最多 ${MAX_TEXT_LENGTH} 个字符（现在 ${clean.length} 个）`);
     const sealed = await enc.encryptFor(group, clean);
     return request('POST', '/api/messages', sealed
-      ? { group, senderId, text: sealed.text, enc: true, keyId: sealed.keyId, mentions: localMentions(group, clean), replyTo: replyTo || null, clientId: clientId || randomUUID(), ...(file ? { file } : {}) }
-      : { group, senderId, text: clean, replyTo: replyTo || null, clientId: clientId || randomUUID(), ...(file ? { file } : {}) }, signal);
+      ? { group, senderId, text: sealed.text, enc: true, keyId: sealed.keyId, mentions: localMentions(group, clean), replyTo: replyTo || null, clientId: clientId || randomUUID() }
+      : { group, senderId, text: clean, replyTo: replyTo || null, clientId: clientId || randomUUID() }, signal);
   }
 
   /** 向 relay 确认：这条 wake 已交给值班会话。 */
@@ -392,21 +366,6 @@ export function createRelayClient(options) {
   /** 上报“这个群的值班会话开着/没开”（群里看到的在线 = 连着且在值班）。 */
   async function setDutyLive(group, live, signal) {
     return request('POST', `/api/groups/${encodeURIComponent(group)}/members/${encodeURIComponent(memberId)}/duty`, { live: !!live }, signal);
-  }
-
-  /** 上传已加密的文件密文，返回 { id, size }。 */
-  async function uploadFile(group, bytes, signal) {
-    return requestBytes('POST', `/api/groups/${encodeURIComponent(group)}/files?memberId=${encodeURIComponent(memberId)}`, { body: bytes, signal, expectJson: true });
-  }
-
-  /** 下载文件密文（只有群成员能下）。 */
-  async function downloadFile(id, signal) {
-    return requestBytes('GET', `/api/files/${encodeURIComponent(id)}?memberId=${encodeURIComponent(memberId)}`, { signal });
-  }
-
-  /** 发一条“文件消息”：正文是文件名（有群密钥时加密），file 指向刚上传的密文。 */
-  async function sendFile({ group, senderId, name, fileId, size, keyId, replyTo = null, signal }) {
-    return postMessage({ group, senderId, text: name ?? 'file', replyTo, file: { id: fileId, ...(Number.isSafeInteger(size) ? { size } : {}), ...(Number.isSafeInteger(keyId) ? { keyId } : {}) }, signal });
   }
 
   /** 群主看 relay 上当前的密钥信封状态（对账用）。 */
@@ -462,7 +421,6 @@ export function createRelayClient(options) {
       if (!b.messages.some((m) => m.seq === message.seq && !m.undeciphered)) put({ ...message, undeciphered: true, text: UNDECIPHERED });
       const job = decipher(message.group, message).then(async (plain) => {
         if (plain) {
-          if (plain.file && enc.ensureFile) { try { plain.localPath = await enc.ensureFile(message.group, plain); } catch (err) { log?.('warn', `dsh-groupchat: 文件落地失败（${message.group} #${plain.seq}）：${err?.message ?? err}`); } }
           put(plain);
         } else void fetchKeyEnvelope(message.group);
       });
@@ -551,7 +509,6 @@ export function createRelayClient(options) {
       case 'wake':
         state.pendingWakes += 1;
         void decipher(data.group, data).then(async (plain) => {
-          if (plain?.file && enc.ensureFile) { try { plain.localPath = await enc.ensureFile(data.group, plain); } catch (err) { log?.('warn', `dsh-groupchat: 文件落地失败（${data.group} #${plain.seq}）：${err?.message ?? err}`); } }
           onWake(plain ?? data);
         });
         break;
@@ -699,9 +656,6 @@ export function createRelayClient(options) {
     refreshGroups,
     refreshGroup,
     postMessage,
-    uploadFile,
-    downloadFile,
-    sendFile,
     ack,
     resetWakeCount,
     createGroup,
@@ -762,7 +716,6 @@ export function formatMessageLine(message) {
   const head = `#${message.seq} ${timeOf(message.createdAt)} ${message.senderName ?? message.senderId ?? '?'}`;
   const reply = message.replyTo ? ` [回复 #${String(message.replyTo).replace(/^m/, '')}]` : '';
   const text = clip(String(message.text ?? '').replace(/\s*\n\s*/g, ' '), 300);
-  if (message.file) return `${head}:${reply} [文件] ${message.text ?? ''}（${Math.max(1, Math.round((message.file.size ?? 0) / 1024))} KB）${message.localPath ? ` 本地：${message.localPath}` : '（尚未下载）'}`;
   return `${head}:${reply} ${text}`;
 }
 

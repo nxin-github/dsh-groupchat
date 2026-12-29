@@ -84,18 +84,3 @@ export async function unwrapKeyWithPriv(privJwk, envelope) {
   return dec.decode(pt);
 }
 
-/** 二进制加解密（文件用）：输出 = 12 字节 IV + 密文，二进制。 */
-export async function encryptBytes(keyB64, bytes) {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await aesKey(keyB64), bytes);
-  const out = new Uint8Array(12 + ct.byteLength);
-  out.set(iv, 0);
-  out.set(new Uint8Array(ct), 12);
-  return out;
-}
-
-export async function decryptBytes(keyB64, sealed) {
-  const data = sealed instanceof Uint8Array ? sealed : new Uint8Array(sealed);
-  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: data.slice(0, 12) }, await aesKey(keyB64), data.slice(12));
-  return new Uint8Array(pt);
-}
