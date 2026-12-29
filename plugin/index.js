@@ -18,6 +18,7 @@ import { randomKeyBytes, encrypt, decrypt, encryptBytes, decryptBytes, wrapKeyWi
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 import z from '@deepseek-ai/schemastery';
 import {
   DEFAULT_READ_LIMIT,
@@ -175,6 +176,8 @@ export function apply(ctx, config) {
    */
   let identity = null; // { memberId, memberKey, installId }
   let identityStore = null; // { put(rec) }
+  /** 启动诊断：身份存储走到哪一步了（页面「诊断」可见） */
+  const identityDiag = { store: 'pending', file: null, error: null };
   const randomHex = (bytes) => Array.from(crypto.getRandomValues(new Uint8Array(bytes))).map((b) => b.toString(16).padStart(2, '0')).join('');
 
   /**
@@ -184,7 +187,7 @@ export function apply(ctx, config) {
    */
   function fileStore() {
     // 插件装在 <profile>/node_modules/@scope/pkg/index.js → profile 目录是上三层；不是这个布局（测试）就退到 ~/.dsh/dsh-groupchat
-    const here = path.dirname(new URL(import.meta.url).pathname);
+    const here = path.dirname(fileURLToPath(import.meta.url));
     const inProfile = path.basename(path.resolve(here, '..', '..')) === 'node_modules';
     const home = process.env.DSH_GROUPCHAT_HOME ?? (inProfile ? path.join(path.resolve(here, '..', '..', '..'), 'dsh-groupchat') : path.join(os.homedir(), '.dsh', 'dsh-groupchat'));
     const file = path.join(home, 'identity.json');
@@ -555,7 +558,9 @@ export function apply(ctx, config) {
       .then(async (store) => {
         if (!alive) return null;
         identityStore = store;
+        identityDiag.store = store ? (store.file ? 'file' : 'kv') : 'none';
         if (!store) return null;
+        identityDiag.file = store.file ?? null;
         if (store.file) log('info', `dsh-groupchat: 身份与群密钥保存在 ${store.file}`);
         for (const [gid, rec] of Object.entries(await store.readGroups())) if (rec?.keys) groupKeys.set(gid, rec);
         const configured = typeof config?.groups?.get === 'function' ? config.groups.get() : config?.groups;
@@ -574,8 +579,10 @@ export function apply(ctx, config) {
         }
         if (!identity.keypair) { identity.keypair = await generateIdentity(); saveIdentity(); }
         saveIdentity();
+        identityDiag.identity = { memberId: identity.memberId, keypair: !!identity.keypair, installId: !!identity.installId };
+        identityDiag.groupKeys = [...groupKeys.keys()];
       })
-      .catch((err) => log('warn', `dsh-groupchat: 读取持久化身份失败：${err?.message ?? err}`))
+      .catch((err) => { identityDiag.error = String(err?.stack ?? err); log('warn', `dsh-groupchat: 读取持久化身份失败：${err?.message ?? err}`); })
       .finally(() => {
         if (alive) reconcile();
       });
@@ -879,6 +886,7 @@ export function apply(ctx, config) {
             ...(current ? client.groupSnapshot(current) : { id: null, name: null, wakeLimit: 6, members: [], messages: [], budgets: {}, cacheSeq: 0 }),
             joined: isJoined,
             ok: snap.ok,
+            identityDiag,
             status: snap.status,
             error: snap.error,
             groups: settings.groups.map((g) => ({ id: g.id, sessionId: g.sessionId, nick: g.nick || null, joined: client.state.joined.has(g.id), dutyLive: !!ctx.agents.get(g.sessionId) || (!unresumable.has(g.sessionId) && typeof ctx.agents?.resume === 'function'), name: client.groupSnapshot(g.id).name })),
