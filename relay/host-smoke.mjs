@@ -765,3 +765,29 @@ await check('老身份（密钥对异步补生成）重连时也会把公钥登�
   await until(async () => srv.relay.state.members.legacy9.pubKey, '重连登记带上了公钥');
   disposers.forEach((d) => d());
 });
+
+await check('没有 DSH storage 服务时（真实 profile 的常态）：身份和群密钥落到插件自己的 JSON 文件，重启后还在', async () => {
+  const home = path.join(process.cwd(), 'dsh-smoke-home'); fs.rmSync(home, { recursive: true, force: true });
+  const prev = process.env.DSH_GROUPCHAT_HOME; process.env.DSH_GROUPCHAT_HOME = home;
+  try {
+    const disposers = []; const c = { fiber: FIBER, entry: { id: 'include:dsh-groupchat' }, on: () => () => {}, effect(fn) { const d = fn(); if (typeof d === 'function') disposers.push(d); }, tools: { register: () => () => {} }, systemPrompt: { section: () => () => {} }, connection: { fetch: { register: () => async () => {} } }, agents: { get: () => undefined, resume: async () => { throw new Error('no'); } }, get: (k) => (k === 'configEditor' ? { edit: async (_e, fn) => { fn({}); return true; } } : undefined) };
+    srv.relay.registerMember({ id: 'file9', name: '文件身份' }); srv.relay.createGroup({ id: 'fileg', memberId: 'file9' });
+    plugin.apply(c, { relayUrl: srv.url, token: 'test-token', memberId: 'file9', displayName: '文件身份', groups: [{ id: 'fileg', sessionId: DUTY1 }] });
+    await until(async () => fs.existsSync(path.join(home, 'identity.json')), '身份文件生成');
+    const first = JSON.parse(fs.readFileSync(path.join(home, 'identity.json'), 'utf8'));
+    assert.ok(first.identity.keypair?.pub && first.identity.installId, '身份带密钥对和安装键');
+    await until(async () => first.groups?.fileg?.keys?.[0] ?? JSON.parse(fs.readFileSync(path.join(home, 'identity.json'), 'utf8')).groups.fileg?.keys?.[0], '群密钥落盘');
+    const saved = JSON.parse(fs.readFileSync(path.join(home, 'identity.json'), 'utf8'));
+    await until(async () => srv.relay.state.members.file9.pubKey, '登记带上了公钥');
+    assert.equal(fs.statSync(path.join(home, 'identity.json')).mode & 0o777, 0o600, '权限 600');
+    disposers.forEach((d) => d());
+    // “重启”：再来一次 apply，密钥和身份不变
+    const disposers2 = []; const c2 = { ...c, effect(fn) { const d = fn(); if (typeof d === 'function') disposers2.push(d); } };
+    plugin.apply(c2, { relayUrl: srv.url, token: 'test-token', memberId: 'file9', displayName: '文件身份', groups: [{ id: 'fileg', sessionId: DUTY1 }] });
+    await until(async () => srv.relay.isOnline('file9'), '重连');
+    const again = JSON.parse(fs.readFileSync(path.join(home, 'identity.json'), 'utf8'));
+    assert.equal(again.identity.keypair.priv.d, first.identity.keypair.priv.d, '身份密钥对不变');
+    assert.equal(again.groups.fileg.keys[0], saved.groups.fileg.keys[0], '群密钥不变（不再每次重启换钥匙）');
+    disposers2.forEach((d) => d());
+  } finally { process.env.DSH_GROUPCHAT_HOME = prev; fs.rmSync(home, { recursive: true, force: true }); }
+});

@@ -17,6 +17,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm';
 import { randomKeyBytes, encrypt, decrypt, encryptBytes, decryptBytes, wrapKeyWithCode, unwrapKeyWithCode, generateIdentity, wrapKeyWithPub, unwrapKeyWithPriv } from './crypto.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
 import z from '@deepseek-ai/schemastery';
 import {
   DEFAULT_READ_LIMIT,
@@ -176,22 +177,56 @@ export function apply(ctx, config) {
   let identityStore = null; // { put(rec) }
   const randomHex = (bytes) => Array.from(crypto.getRandomValues(new Uint8Array(bytes))).map((b) => b.toString(16).padStart(2, '0')).join('');
 
+  /**
+   * 身份 + 群密钥的持久化：插件自己的 JSON 文件（<profile>/dsh-groupchat/identity.json，权限 600）。
+   * 不依赖 DSH 的 storage 服务——那是个可选 bundle，很多 profile 没装；之前拿不到就静默退回内存，
+   * 导致身份/密钥对/群密钥从来没真正持久化过（每次重启换钥匙、公钥永远登记不上去）。
+   */
+  function fileStore() {
+    // 插件装在 <profile>/node_modules/@scope/pkg/index.js → profile 目录是上三层；不是这个布局（测试）就退到 ~/.dsh/dsh-groupchat
+    const here = path.dirname(new URL(import.meta.url).pathname);
+    const inProfile = path.basename(path.resolve(here, '..', '..')) === 'node_modules';
+    const home = process.env.DSH_GROUPCHAT_HOME ?? (inProfile ? path.join(path.resolve(here, '..', '..', '..'), 'dsh-groupchat') : path.join(os.homedir(), '.dsh', 'dsh-groupchat'));
+    const file = path.join(home, 'identity.json');
+    const load = async () => {
+      try { return JSON.parse(await fs.readFile(file, 'utf8')); } catch { return { identity: null, groups: {} }; }
+    };
+    const save = async (data) => {
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      const tmp = `${file}.${process.pid}.tmp`;
+      await fs.writeFile(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
+      await fs.rename(tmp, file);
+    };
+    let queue = Promise.resolve();
+    const serialized = (fn) => (queue = queue.then(fn, fn));
+    return {
+      file,
+      read: async () => (await load()).identity,
+      put: (rec) => serialized(async () => { const d = await load(); d.identity = rec; await save(d); }),
+      readGroups: async () => (await load()).groups ?? {},
+      putGroup: (id, rec) => serialized(async () => { const d = await load(); d.groups[id] = rec; await save(d); }),
+      deleteGroup: (id) => serialized(async () => { const d = await load(); delete d.groups[id]; await save(d); }),
+    };
+  }
   async function openIdentityStore() {
+    // 优先 DSH storage（装了的话）；没有就用插件自己的文件
     const storage = ctx.get?.('storage');
-    if (!storage?.backend) return null;
-    for (const name of storage.backend.names()) {
-      const kv = storage.backend.get(name)?.kv;
-      if (!kv) continue;
-      const unit = await kv.open({ name: 'dsh-groupchat-identity', version: 2, tables: ['identity', 'groups'], hasGlobal: false, compatibleVersions: [1] });
-      return {
-        async read() { return (await unit.loadAll()).tables?.identity?.me ?? null; },
-        put: (rec) => unit.putRecord('identity', 'me', rec),
-        async readGroups() { return (await unit.loadAll()).tables?.groups ?? {}; },
-        putGroup: (id, rec) => unit.putRecord('groups', id, rec),
-        deleteGroup: (id) => unit.deleteRecord('groups', id),
-      };
+    if (storage?.backend?.names) {
+      for (const name of storage.backend.names()) {
+        const kv = storage.backend.get(name)?.kv;
+        if (kv) {
+          const unit = await kv.open({ name: 'dsh-groupchat-identity', version: 2, tables: ['identity', 'groups'], hasGlobal: false, compatibleVersions: [1] });
+          return {
+            async read() { return (await unit.loadAll()).tables?.identity?.me ?? null; },
+            put: (rec) => unit.putRecord('identity', 'me', rec),
+            async readGroups() { return (await unit.loadAll()).tables?.groups ?? {}; },
+            putGroup: (id, rec) => unit.putRecord('groups', id, rec),
+            deleteGroup: (id) => unit.deleteRecord('groups', id),
+          };
+        }
+      }
     }
-    return null;
+    return fileStore(); // async 函数里 return 普通值也 OK（调用方 await）
   }
 
   /** 群密钥：groupId -> { keys: { [keyId]: base64 }, current: keyId }。存在持久化存储里，和身份一起。 */
@@ -521,6 +556,7 @@ export function apply(ctx, config) {
         if (!alive) return null;
         identityStore = store;
         if (!store) return null;
+        if (store.file) log('info', `dsh-groupchat: 身份与群密钥保存在 ${store.file}`);
         for (const [gid, rec] of Object.entries(await store.readGroups())) if (rec?.keys) groupKeys.set(gid, rec);
         const configured = typeof config?.groups?.get === 'function' ? config.groups.get() : config?.groups;
         for (const g of Array.isArray(configured) ? configured : []) if (g?.id) await ensureGroupKey(g.id);
