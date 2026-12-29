@@ -223,7 +223,8 @@ export function apply(ctx, config) {
       for (const name of storage.backend.names()) {
         const kv = storage.backend.get(name)?.kv;
         if (kv) {
-          const unit = await kv.open({ name: 'dsh-groupchat-identity', version: 2, tables: ['identity', 'groups'], hasGlobal: false, compatibleVersions: [1] });
+          try {
+          const unit = await kv.open({ name: 'dsh_groupchat_identity', version: 2, tables: ['identity', 'groups'], hasGlobal: false, compatibleVersions: [1] }) // 单元名只能 [a-z][a-z0-9_]*;
           return {
             async read() { return (await unit.loadAll()).tables?.identity?.me ?? null; },
             put: (rec) => unit.putRecord('identity', 'me', rec),
@@ -231,6 +232,10 @@ export function apply(ctx, config) {
             putGroup: (id, rec) => unit.putRecord('groups', id, rec),
             deleteGroup: (id) => unit.deleteRecord('groups', id),
           };
+          } catch (err) {
+            identityDiag.error = 'kv: ' + String(err?.message ?? err) + ' → 退到文件';
+            log('warn', `dsh-groupchat: DSH storage 打不开（${err?.message ?? err}），改用文件存储`);
+          }
         }
       }
     }

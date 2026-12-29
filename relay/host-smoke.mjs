@@ -791,3 +791,24 @@ await check('没有 DSH storage 服务时（真实 profile 的常态）：身份
     disposers2.forEach((d) => d());
   } finally { process.env.DSH_GROUPCHAT_HOME = prev; fs.rmSync(home, { recursive: true, force: true }); }
 });
+
+await check('DSH storage 单元名必须匹配 UNIT_NAME_RE（^[a-z][a-z0-9_]*$）；kv 打不开时退到文件而不是让启动链路死掉', async () => {
+  const RE = /^[a-z][a-z0-9_]*$/;
+  const src = fs.readFileSync(new URL('../plugin/index.js', import.meta.url), 'utf8');
+  const names = [...src.matchAll(/kv\.open\(\{ name: '([^']+)'/g)].map((m) => m[1]);
+  assert.ok(names.length >= 1, '有 kv.open 调用');
+  for (const n of names) assert.match(n, RE, `单元名 ${n} 不合法（曾用连字符导致 StorageError，身份从未持久化）`);
+  // kv 抛错 → 退到文件
+  const home = path.join(process.cwd(), 'dsh-smoke-home2'); fs.rmSync(home, { recursive: true, force: true });
+  const prev = process.env.DSH_GROUPCHAT_HOME; process.env.DSH_GROUPCHAT_HOME = home;
+  try {
+    const badKv = { open: async () => { throw new Error('StorageError: invalid unit name'); } };
+    const storage = { backend: { names: () => ['json'], get: () => ({ kv: badKv }) } };
+    const disposers = []; const c = { fiber: FIBER, entry: { id: 'include:dsh-groupchat' }, on: () => () => {}, effect(fn) { const d = fn(); if (typeof d === 'function') disposers.push(d); }, tools: { register: () => () => {} }, systemPrompt: { section: () => () => {} }, connection: { fetch: { register: () => async () => {} } }, agents: { get: () => undefined, resume: async () => { throw new Error('no'); } }, get: (k) => (k === 'configEditor' ? { edit: async (_e, fn) => { fn({}); return true; } } : k === 'storage' ? storage : undefined) };
+    srv.relay.registerMember({ id: 'kv9', name: 'kv退文件' });
+    plugin.apply(c, { relayUrl: srv.url, token: 'test-token', memberId: 'kv9', displayName: 'kv退文件', groups: [] });
+    await until(async () => fs.existsSync(path.join(home, 'identity.json')), 'kv 失败后退到文件');
+    assert.match(JSON.parse(fs.readFileSync(path.join(home, 'identity.json'), 'utf8')).identity.memberId, /^kv9$/, '身份写进了文件');
+    disposers.forEach((d) => d());
+  } finally { process.env.DSH_GROUPCHAT_HOME = prev; fs.rmSync(home, { recursive: true, force: true }); }
+});
