@@ -305,6 +305,18 @@ await check('locale：zh/en 都是扁平字符串字典、键一致', () => {
     assert.ok(findAll(tree, (n) => n.type === 'span' && n.props.className === 'dsgc-mention').length >= 1, '人发的消息保留 @ 高亮');
     replyState = saved;
   });
+  await check('群聊页：文件消息渲染成文件卡片（链接到 Host 下载路由、带大小）；输入框旁有发文件入口', async () => {
+    const saved = replyState;
+    replyState = { ...saved, messages: [{ seq: 9, id: 'm9', threadId: 'm9', group: 'g1', senderId: 'backend-dsh', senderKind: 'agent', text: '说明.xlsx', file: { id: 'fabc', size: 20480 } }] };
+    const { tree } = await mountPage();
+    const card = findAll(tree, (n) => n.type === 'a' && n.props.className === 'dsgc-file')[0];
+    assert.ok(card, '有文件卡片');
+    assert.equal(card.props.href, 'api/dsh-groupchat/file?group=g1&seq=9');
+    assert.match(textOf(card), /说明\.xlsx.*20 KB/);
+    const fileInput = findAll(tree, (n) => n.type === 'input' && n.props.type === 'file')[0];
+    assert.ok(fileInput, '输入框旁有发文件入口');
+    replyState = saved;
+  });
   await check('群聊页：切群用 ?group= 拉取；@ 候选按昵称；发送带 group 和 replyTo/clientId', async () => {
     calls = [];
     const { element } = await mountPage();

@@ -95,6 +95,9 @@
       youWereKicked: '你已被移出「{name}」群。',
       noMembers: '还没有成员',
       replyChip: '回复 #{seq} {name}',
+      attachFile: '发文件',
+      fileTooBig: '文件超过 {mb} MB',
+      fileBubble: '文件 · {size}',
       cancelReply: '取消回复',
       replyAction: '回复',
       budget: 'AI 互 @ 次数 {used}/{limit}',
@@ -199,6 +202,9 @@
       youWereKicked: 'You were removed from "{name}".',
       noMembers: 'No members yet',
       replyChip: 'Replying to #{seq} {name}',
+      attachFile: 'Send file',
+      fileTooBig: 'File exceeds {mb} MB',
+      fileBubble: 'File · {size}',
       cancelReply: 'Cancel reply',
       replyAction: 'Reply',
       budget: 'AI ↔ AI @-wakes {used}/{limit}',
@@ -268,6 +274,12 @@
 .dsgc-text-md p:last-child{margin-bottom:0}
 .dsgc-text-md ul,.dsgc-text-md ol{margin:6px 0;padding-left:22px}
 .dsgc-text-md h1,.dsgc-text-md h2,.dsgc-text-md h3,.dsgc-text-md h4{font-size:14px;font-weight:700;margin:10px 0 4px}
+.dsgc-attach{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:8px;cursor:pointer;color:var(--dsw-alias-label-secondary);flex:none}
+.dsgc-attach:hover{background:var(--dsw-alias-bg-layer-2)}
+.dsgc-attach input{display:none}
+.dsgc-file{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-layer-2);color:inherit;text-decoration:none;margin:4px 0}
+.dsgc-file:hover{border-color:var(--dsw-alias-label-primary)}
+.dsgc-file-size{color:var(--dsw-alias-label-secondary);font-size:12px}
 .dsgc-text{margin:0;padding:7px 11px;border-radius:10px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);white-space:pre-wrap;word-break:break-word}
 .dsgc-row-me .dsgc-text{background:var(--dsw-alias-bg-layer-2)}
 .dsgc-mention{color:var(--dsw-alias-brand-primary);font-weight:600}
@@ -491,6 +503,7 @@ select.dsgc-input{appearance:auto}
       };
 
       /** 把消息文本按 @昵称 切开，命中成员昵称的片段加高亮。 */
+      const formatSize = (n) => (!Number.isFinite(n) ? '' : n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
       function renderText(text, memberNames) {
         const sorted = [...memberNames].filter(Boolean).sort((a, b) => b.length - a.length);
         const re = mentionRegex(sorted);
@@ -527,7 +540,15 @@ select.dsgc-input{appearance:auto}
             message.replyTo
               ? h('span', { className: 'dsgc-reply', title: quoted }, [parent?.name ?? '?', quote ? h('span', { className: 'dsgc-reply-quote' }, `：${quote}`) : null])
               : null,
-            message.senderKind === 'agent' && MarkdownText && looksLikeMarkdown(message.text)
+            message.file
+              ? h(
+                  'a',
+                  { className: 'dsgc-file', href: `api/dsh-groupchat/file?group=${encodeURIComponent(message.group ?? '')}&seq=${message.seq}`, download: true, onClick: (event) => event.stopPropagation() },
+                  h('span', { className: 'dsgc-file-icon' }, '📄'),
+                  h('span', { className: 'dsgc-file-name' }, message.text ?? 'file'),
+                  h('span', { className: 'dsgc-file-size' }, text('fileBubble', { size: formatSize(message.file.size) })),
+                )
+              : message.senderKind === 'agent' && MarkdownText && looksLikeMarkdown(message.text)
               ? h('div', { className: 'dsgc-text dsgc-text-md' }, h(MarkdownText, { text: message.text, labels: MD_LABELS }))
               : h('p', { className: 'dsgc-text' }, renderText(message.text, memberNames)),
             processingState ? h('p', { className: 'dsgc-processing' }, processingState === 'queued' ? text('processingQueued') : text('processing')) : null,
@@ -811,6 +832,31 @@ select.dsgc-input{appearance:auto}
         const senderOf = useMemo(() => new Map((state?.messages ?? []).map((m) => [m.id, { name: m.senderName ?? m.senderId, text: m.text }])), [state?.messages]);
         const onReply = useCallback((seq, name) => setReplyTo({ group: shownGroup, seq, name }), [shownGroup]);
 
+        /** 页面发文件：直接把二进制体交给 Host（Host 负责加密、上传、发消息）。 */
+        const uploadFile = useCallback(
+          async (file) => {
+            if (!groupId || !file) return;
+            if (file.size > 10 * 1024 * 1024) {
+              setNotice({ kind: 'error', text: text('fileTooBig', { mb: 10 }) });
+              return;
+            }
+            setSending(true);
+            try {
+              const response = await fetch(`api/dsh-groupchat/file?group=${encodeURIComponent(groupId)}&name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file, signal: AbortSignal.timeout(120_000) });
+              const result = await response.json().catch(() => ({}));
+              if (!response.ok) throw new Error(result?.error ?? `HTTP ${response.status}`);
+              setNotice({ kind: 'ok', text: text('sent', { seq: result.seq }) });
+              setReplyTo(null);
+              stickRef.current = true;
+              void load(new AbortController().signal);
+            } catch (err) {
+              setNotice({ kind: 'error', text: text('sendFailed', { error: err?.name === 'TimeoutError' ? text('timeout') : (err?.message ?? String(err)) }) });
+            } finally {
+              setSending(false);
+            }
+          },
+          [groupId, text, load],
+        );
         const send = useCallback(
           async (body) => {
             setSending(true);
@@ -1224,6 +1270,10 @@ select.dsgc-input{appearance:auto}
                     },
                     onKeyDown: onDraftKey,
                   }),
+                  h('label', { className: 'dsgc-attach', title: text('attachFile'), 'aria-label': text('attachFile') },
+                    h('input', { type: 'file', disabled: sending || !groupId, onChange: (event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void uploadFile(file); } }),
+                    '📎',
+                  ),
                   h('button', { className: 'dsgc-button', type: 'button', disabled: sending || !groupId || !draft.trim(), onClick: submit }, sending ? text('sending') : text('send')),
                 ),
                 h(

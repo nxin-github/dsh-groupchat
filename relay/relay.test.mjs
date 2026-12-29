@@ -893,3 +893,34 @@ test('端到端加密：邀请码只存哈希+密钥信封；加密消息 relay 
     await sse.close();
   }
 });
+
+test('文件：成员上传密文 → 文件消息（正文可为空）→ 同群成员下载、外群 403；超限 413；每日配额 429；过期清理', async (t) => {
+  const s = await bootRelay(t, { token: 'test-token-123', maxFileBytes: 1024, maxFileBytesPerGroupDay: 1024, fileRetentionDays: 1 });
+  const call = callerOf(s);
+  await standardGroup(s, call);
+  await call('POST', '/api/members', { id: 'outsider', name: '外人' });
+  const bytes = Uint8Array.from({ length: 600 }, (_, i) => (i * 13) & 255);
+  // 二进制上传要自己发：caller 只发 JSON
+  const raw = async (method, p, body) => { const r = await fetch(s.url + p, { method, headers: { authorization: 'Bearer test-token-123' }, body }); return { status: r.status, json: r.headers.get('content-type')?.includes('json') ? await r.json() : null, bytes: r.headers.get('content-type')?.includes('octet') ? new Uint8Array(await r.arrayBuffer()) : null }; };
+  const up = await raw('POST', '/api/groups/g1/files?memberId=fe', bytes);
+  assert.equal(up.status, 200, JSON.stringify(up.json));
+  assert.deepEqual([up.json.id.slice(0, 1), up.json.size], ['f', 600]);
+  assert.equal((await raw('POST', '/api/groups/g1/files?memberId=outsider', bytes)).status, 403, '外群成员不能传');
+  assert.equal((await raw('POST', '/api/groups/g1/files?memberId=fe', new Uint8Array(1025))).status, 413, '超过上限');
+  // 文件消息：正文为空也行
+  const msg = await call('POST', '/api/messages', { group: 'g1', senderId: 'fe', file: { id: up.json.id } });
+  assert.equal(msg.status, 200, msg.text);
+  assert.deepEqual(msg.json.file, { id: up.json.id, size: 600 }, '消息视图带 file');
+  assert.equal((await call('POST', '/api/messages', { group: 'g1', senderId: 'be', file: { id: up.json.id } })).status, 400, '引用别人的文件不行');
+  assert.equal((await call('POST', '/api/messages', { group: 'g1', senderId: 'fe' })).status, 400, '没有文件时正文不能为空');
+  // 下载
+  const dl = await raw('GET', `/api/files/${up.json.id}?memberId=be`);
+  assert.deepEqual([...dl.bytes], [...bytes], '同群成员拿到原字节');
+  assert.equal((await raw('GET', `/api/files/${up.json.id}?memberId=outsider`)).status, 403, '外群 403');
+  // 每日配额：上限 1024 字节/天 → 第二次 600 字节就超
+  assert.equal((await raw('POST', '/api/groups/g1/files?memberId=fe', bytes)).status, 429, '每日配额');
+  // 过期清理
+  s.relay.state.files[up.json.id].createdAt = Date.now() - 2 * 86_400_000;
+  s.relay.sweep();
+  assert.equal(s.relay.state.files[up.json.id], undefined, '过期文件被清掉');
+});

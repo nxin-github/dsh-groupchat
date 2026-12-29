@@ -32,6 +32,7 @@ export function frameOf(wake, groupName) {
       ? `[群聊 回复你] ${wake.fromName}（${who}）在「${groupName ?? wake.group ?? '群聊'}」里回复了你（消息 #${wake.seq}，回复 #${String(wake.replyTo).replace(/^m/, '')}）：`
       : `[群聊 @你] ${wake.fromName}（${who}）在「${groupName ?? wake.group ?? '群聊'}」里 @了你（消息 #${wake.seq}）：`,
     wake.text,
+    ...(wake.localPath ? [`附件已保存到：${wake.localPath}`] : []),
     '',
     wake.replyToOwn
       ? ['—— 这是对方对你上一条消息的回答，不是新的任务。读一下、该处理的处理；**不需要回复"收到/谢谢"**。只有答案不清楚或还需要对方动手时，才用 group_send 带上 replyTo 追问（那会唤醒对方）。这一轮不会自动发回群里。']

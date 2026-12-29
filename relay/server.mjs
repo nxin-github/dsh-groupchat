@@ -20,6 +20,9 @@ export const STATE_VERSION = 3;
 
 export const DEFAULTS = Object.freeze({
   wakeLimit: 6,
+  maxFileBytes: 10 * 1024 * 1024, // 单个文件上限（密文）
+  fileRetentionDays: 30, // 文件保留天数
+  maxFileBytesPerGroupDay: 100 * 1024 * 1024, // 每群每天上传上限
   groupName: 'DSH 群聊',
   maxTextLength: 8000,
   /** 公网加固：配额 */
@@ -189,8 +192,16 @@ export class Relay {
 
     this.dataDir = o.dataDir ? path.resolve(String(o.dataDir)) : null;
     this.stateFile = this.dataDir ? path.join(this.dataDir, 'state.json') : null;
+    this.maxFileBytes = intOption(o.maxFileBytes, 'maxFileBytes', 1024, 256 * 1024 * 1024, DEFAULTS.maxFileBytes);
+    this.fileRetentionMs = intOption(o.fileRetentionDays, 'fileRetentionDays', 1, 3650, DEFAULTS.fileRetentionDays) * 86_400_000;
+    this.maxFileBytesPerGroupDay = intOption(o.maxFileBytesPerGroupDay, 'maxFileBytesPerGroupDay', 1024, 1024 ** 4, DEFAULTS.maxFileBytesPerGroupDay);
+    this.filesDir = this.dataDir ? path.join(this.dataDir, 'files') : null;
+    if (this.filesDir) fs.mkdirSync(this.filesDir, { recursive: true });
+    this.fileBytes = new Map(); // 没有数据目录时放内存（测试/一次性）
+    this.fileBytesToday = new Map(); // group -> { day, bytes }
     this.inviteOnly = options.inviteOnly !== false; // 开放模式默认必须凭邀请码入群
     this.state = this.#load();
+    this.state.files ??= {}; // 文件元数据
     // 老成员补密钥；老群补群主（最早的 agent 成员）
     let migrated = false;
     for (const m of Object.values(this.state.members)) if (!m.key || m.key === '0'.repeat(48)) { m.key = randomKey(); migrated = true; } // 全 0 的是旧 bug 生成的，作废重发
@@ -255,7 +266,44 @@ export class Relay {
    * @param {{id: string, name: string, kind?: 'agent'|'human', owner?: string}} params  owner：人成员所属的 agent 成员 id
    */
   /** 清理：过期的消息、空群、邀请码。返回清理了多少。 */
+  /** 存一个加密文件（插件已用群密钥加密，relay 只看到密文）。返回 { id, size }。 */
+  putFile(groupId, { senderId, bytes } = {}) {
+    const g = this.#group(groupId);
+    if (!g.members[senderId]) throw new RelayError(403, `只有群「${groupId}」的成员才能传文件`);
+    if (!(bytes instanceof Uint8Array) || !bytes.length) throw new RelayError(400, '文件内容为空');
+    if (bytes.length > this.maxFileBytes) throw new RelayError(413, `文件超过上限 ${Math.round(this.maxFileBytes / 1024 / 1024)} MB`);
+    const day = Math.floor(Date.now() / 86_400_000);
+    const used = this.fileBytesToday.get(groupId);
+    if (!used || used.day !== day) this.fileBytesToday.set(groupId, { day, bytes: 0 });
+    const u = this.fileBytesToday.get(groupId);
+    if (u.bytes + bytes.length > this.maxFileBytesPerGroupDay) throw new RelayError(429, '这个群今天传的文件太多了，明天再来');
+    const id = `f${randomKey().slice(0, 16)}`;
+    this.state.files[id] = { group: groupId, senderId, size: bytes.length, createdAt: Date.now() };
+    if (this.filesDir) fs.writeFileSync(path.join(this.filesDir, id), bytes); else this.fileBytes.set(id, bytes);
+    u.bytes += bytes.length;
+    this.#commit();
+    return { id, size: bytes.length };
+  }
+
+  /** 取文件（只有同群成员）。 */
+  readFile(id, memberId) {
+    const meta = this.state.files[id];
+    if (!meta) throw new RelayError(404, '文件不存在或已过期');
+    const g = this.state.groups[meta.group];
+    if (!g?.members[memberId]) throw new RelayError(403, '只有群成员才能取文件');
+    const bytes = this.filesDir ? fs.readFileSync(path.join(this.filesDir, id)) : this.fileBytes.get(id);
+    if (!bytes) throw new RelayError(404, '文件内容丢失');
+    return { meta, bytes };
+  }
+
   sweep(now = Date.now()) {
+    for (const [id, meta] of Object.entries(this.state.files)) {
+      if (now - meta.createdAt > this.fileRetentionMs) {
+        delete this.state.files[id];
+        if (this.filesDir) try { fs.unlinkSync(path.join(this.filesDir, id)); } catch {}
+        this.fileBytes.delete(id);
+      }
+    }
     const oldMsg = now - this.retentionDays * 86_400_000;
     const oldEmpty = now - this.emptyGroupDays * 86_400_000;
     let messages = 0;
@@ -329,6 +377,14 @@ export class Relay {
   /** 在某个群里是否“在值班”：值班会话开着（插件上报；没上报过按开着算）。 */
   isOnDuty(groupId, memberId) {
     return this.state.groups[groupId]?.members[memberId]?.dutyLive !== false;
+  }
+
+  /** 消息里引用的文件：必须是本群、本人刚上传的。 */
+  #fileMetaFor(g, senderId, file) {
+    if (!file || typeof file !== 'object') return null;
+    const meta = this.state.files[String(file.id)];
+    if (!meta || meta.group !== g.id || meta.senderId !== senderId) throw new RelayError(400, '文件不存在或不属于你');
+    return { id: String(file.id), size: meta.size, ...(Number.isSafeInteger(file.keyId) ? { keyId: file.keyId } : {}) };
   }
 
   /** 群里看到的在线：agent 成员 = 连着 relay 且值班会话开着；人 = 连着 relay。 */
@@ -697,7 +753,7 @@ export class Relay {
     if (cur.count > this.maxMessagesPerDay) throw new RelayError(429, `今日发消息已达上限（${this.maxMessagesPerDay} 条），明天再来`);
   }
 
-  postMessage({ group, senderId, text, replyTo = null, clientId = null, enc = false, keyId = null, mentions: givenMentions = null } = {}) {
+  postMessage({ group, senderId, text, replyTo = null, clientId = null, enc = false, keyId = null, mentions: givenMentions = null, file = null } = {}) {
     const g = this.#group(group);
     const sender = this.#member(senderId);
     if (!g.members[senderId]) throw new RelayError(400, `成员 ${senderId} 不在群 ${g.id} 里`);
@@ -713,7 +769,8 @@ export class Relay {
     }
 
     const clean = typeof text === 'string' ? text.trim() : '';
-    if (!clean) throw new RelayError(400, '消息内容不能为空');
+    const fileMeta = this.#fileMetaFor(g, senderId, file);
+    if (!clean && !fileMeta) throw new RelayError(400, '消息内容不能为空');
     if (clean.length > this.maxTextLength) throw new RelayError(400, `消息太长（最多 ${this.maxTextLength} 个字符），请拆成几条发送`);
 
     let parent = null;
@@ -747,6 +804,7 @@ export class Relay {
       mentions,
       system: false,
       ...(enc ? { enc: true, keyId: Number.isSafeInteger(keyId) ? keyId : 0 } : {}),
+      ...(fileMeta ? { file: fileMeta } : {}),
       createdAt: Date.now(),
     };
     g.messages.push(msg);
@@ -759,7 +817,7 @@ export class Relay {
 
     const wake = { woken: [], stored: [], suppressed: [] };
     for (const memberId of mentions) this.#deliver(g, msg, this.#member(memberId), wake);
-    return { ok: true, group: g.id, seq, id, threadId, replyTo: msg.replyTo, mentions: [...mentions], senderKind: sender.kind, wake };
+    return { ok: true, group: g.id, seq, id, threadId, replyTo: msg.replyTo, ...(msg.file ? { file: msg.file } : {}), mentions: [...mentions], senderKind: sender.kind, wake };
   }
 
   #deliver(g, msg, target, wake) {
@@ -961,6 +1019,7 @@ function wakePayloadOf(g, target, msg) {
     id: msg.id,
     threadId: msg.threadId,
     replyTo: msg.replyTo,
+    ...(msg.file ? { file: msg.file } : {}),
     enc: !!msg.enc,
     keyId: msg.enc ? msg.keyId : undefined,
     replyToOwn: msg.replyToSender != null && msg.replyToSender === target.id, // 这条是对被唤醒者自己消息的回复
@@ -988,6 +1047,17 @@ function presentedToken(req, url) {
   return query ? query.trim() : null;
 }
 
+/** 读二进制请求体（文件上传）。 */
+function readRaw(req, limit) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let done = false;
+    req.on('data', (chunk) => { if (done) return; size += chunk.length; if (size > limit) { done = true; reject(new RelayError(413, '请求体过大')); return; } chunks.push(chunk); });
+    req.on('end', () => { if (done) return; done = true; resolve(new Uint8Array(Buffer.concat(chunks))); });
+    req.on('error', (err) => { if (done) return; done = true; reject(err); });
+  });
+}
 function readBody(req, limit) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -1034,7 +1104,8 @@ const GROUP_PATH = /^\/api\/groups\/([^/]+)$/;
 function isKnownPath(p) {
   return ['/api/health', '/api/stats', '/api/groups', '/api/invites/join', '/api/members', '/api/messages', '/api/stream'].includes(p)
     || GROUP_PATH.test(p)
-    || /^\/api\/groups\/[^/]+\/(members|messages|invites|keys?)(\/[^/]+)?$/.test(p)
+    || /^\/api\/groups\/[^/]+\/(members|messages|invites|keys?|files)(\/[^/]+)?$/.test(p)
+    || /^\/api\/files\/[^/]+$/.test(p)
     || /^\/api\/members\/[^/]+\/(ack|pong)$/.test(p);
 }
 
@@ -1071,7 +1142,7 @@ export async function startRelay(options = {}) {
   const ssePerIp = new Map();
   const MAX_SSE_PER_IP = 20;
   const relayOpts = { inviteOnly: !expected };
-  for (const key of ['dataDir', 'wakeLimit', 'groupName', 'offlineGraceMs', 'maxTextLength', 'clientIdTtlMs', 'maxGroupsPerMember', 'maxMessagesPerDay', 'maxMembersPerGroup', 'maxPendingInvites', 'retentionDays', 'emptyGroupDays']) {
+  for (const key of ['maxFileBytes', 'fileRetentionDays', 'maxFileBytesPerGroupDay', 'dataDir', 'wakeLimit', 'groupName', 'offlineGraceMs', 'maxTextLength', 'clientIdTtlMs', 'maxGroupsPerMember', 'maxMessagesPerDay', 'maxMembersPerGroup', 'maxPendingInvites', 'retentionDays', 'emptyGroupDays']) {
     if (options[key] !== undefined) relayOpts[key] = options[key];
   }
   const relay = new Relay(relayOpts);
@@ -1306,6 +1377,29 @@ async function handleRequest(req, res, ctx) {
       return;
     }
 
+    // 文件：成员上传（密文二进制）→ 返回 id；成员下载
+    const fileMatch = p.match(/^\/api\/files\/([^/]+)$/);
+    if (fileMatch) {
+      const fid = decodeURIComponent(fileMatch[1]);
+      if (req.method === 'GET') {
+        const { meta, bytes } = relay.readFile(fid, url.searchParams.get('memberId') ?? '');
+        res.setHeader('content-type', 'application/octet-stream');
+        res.setHeader('content-length', String(bytes.length));
+        res.setHeader('cache-control', 'no-store');
+        res.end(bytes);
+        return;
+      }
+      respondJson(res, 405, { error: 'method not allowed' });
+      return;
+    }
+    const uploadMatch = p.match(/^\/api\/groups\/([^/]+)\/files$/);
+    if (uploadMatch && req.method === 'POST') {
+      const gid = decodeURIComponent(uploadMatch[1]);
+      const bytes = await readRaw(req, relay.maxFileBytes); // 超限直接 413
+      respondJson(res, 200, { ok: true, ...relay.putFile(gid, { senderId: url.searchParams.get('memberId') ?? '', bytes }) });
+      return;
+    }
+
     // 群密钥信封：成员取自己的；群主换钥后分发
     const keyMatch = p.match(/^\/api\/groups\/([^/]+)\/(key|keys)$/);
     if (keyMatch) {
@@ -1366,7 +1460,7 @@ async function handleRequest(req, res, ctx) {
         if (retry) { res.setHeader('retry-after', String(retry)); respondJson(res, 429, { error: 'too many messages from this address' }); return; }
       }
       const body = await readJson(req, maxBodyBytes);
-      respondJson(res, 200, relay.postMessage({ group: needString(body, 'group', '群 id'), senderId: needString(body, 'senderId'), enc: body.enc === true, keyId: body.keyId, mentions: body.mentions, text: body.text, ...(body.replyTo !== undefined && body.replyTo !== null ? { replyTo: body.replyTo } : {}), ...(body.clientId !== undefined && body.clientId !== null ? { clientId: body.clientId } : {}) }));
+      respondJson(res, 200, relay.postMessage({ group: needString(body, 'group', '群 id'), senderId: needString(body, 'senderId'), enc: body.enc === true, keyId: body.keyId, mentions: body.mentions, file: body.file, text: body.text, ...(body.replyTo !== undefined && body.replyTo !== null ? { replyTo: body.replyTo } : {}), ...(body.clientId !== undefined && body.clientId !== null ? { clientId: body.clientId } : {}) }));
       return;
     }
 
