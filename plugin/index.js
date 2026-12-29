@@ -137,6 +137,8 @@ export function apply(ctx, config) {
   // ---------- relay 连接（配置是 volatile 的，改了不重启插件，只重建连接） ----------
   /** 当前生效的 { settings, client, controller, dispatcher }；tools / 路由 / 提示词都从这里取 */
   let runtime = null;
+  /** 连上 relay 后要做密钥对账的群（群主）；对账要先拉到群视图才知道自己是不是群主 */
+  let pendingReconcile = [];
   const MAX_FILE_BYTES = 10 * 1024 * 1024; // 和 relay 的上限一致（密文再多 28 字节，留了余量）
   /** groupId -> 上次向 relay 同步的时间 */
   const lastGroupSyncAt = new Map();
@@ -411,7 +413,14 @@ export function apply(ctx, config) {
       log,
       memberKey: settings.memberKey,
       installKey: identity?.installId ?? '',
-      onConnected: () => dutyTick(),
+      onConnected: async () => {
+        dutyTick();
+        // 等 relay 的群视图（成员、公钥、群主）到位；没拉到就等下一次 hello/对账点
+        const { client } = rt();
+        await client.refreshGroups().catch(() => {});
+        const queue = pendingReconcile; pendingReconcile = [];
+        for (const id of queue) void reconcileKeys(id).catch((err) => log('warn', `dsh-groupchat: 群 ${id} 密钥对账失败：${err?.message ?? err}`));
+      },
       pubKey: identity?.keypair?.pub ?? null,
       onKeyEnvelope,
       ensureFile,
@@ -491,7 +500,8 @@ export function apply(ctx, config) {
     const controller = new AbortController();
     log('info', `dsh-groupchat: 连接 relay：成员 ${settings.memberId}（${settings.displayName}），群 ${settings.groups.map((g) => g.id).join('、') || '无'}，relay ${settings.relayUrl}`);
     void client.start(controller.signal);
-    for (const g of settings.groups) void ensureGroupKey(g.id).then(() => reconcileKeys(g.id)).catch((err) => log('warn', `dsh-groupchat: 群 ${g.id} 密钥对账失败：${err?.message ?? err}`)); // 老群补密钥 + 群主对账
+    for (const g of settings.groups) void ensureGroupKey(g.id).catch((err) => log('warn', `dsh-groupchat: 群 ${g.id} 补密钥失败：${err?.message ?? err}`)); // 老群补密钥
+    pendingReconcile = settings.groups.map((g) => g.id); // 连上并拿到群视图后再对账（见 onConnected）
     runtime = { settings, client, controller, dispatcher, dutyOf };
     return runtime;
   }
