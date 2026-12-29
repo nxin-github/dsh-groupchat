@@ -797,39 +797,28 @@ export function apply(ctx, config) {
     () =>
       ctx.connection.fetch.register({
         path: '/api/dsh-groupchat/file',
-        methods: ['POST'],
+        methods: ['POST', 'GET'],
         requestBody: 'buffered',
+        // GET：页面下载；POST：页面上传（二进制体 = 文件内容；群和文件名走查询参数）
         fetch: async (request) => {
-          // 页面上传：二进制体 = 文件内容；群和文件名走查询参数；加密后转给 relay，再发一条文件消息（发送者 = 本机“人”）
-          try {
-            const url = new URL(request.url);
-            const group = url.searchParams.get('group') ?? '';
-            const name = url.searchParams.get('name') ?? 'file';
-            const { client } = rt();
-            if (!client.state.joined.has(group)) return json(400, { error: `本机不在群「${group || '?'}」里` });
-            const bytes = new Uint8Array(await request.arrayBuffer());
-            if (!bytes.length) return json(400, { error: '文件内容为空' });
-            if (bytes.length > MAX_FILE_BYTES) return json(413, { error: `文件超过 ${MAX_FILE_BYTES / 1024 / 1024} MB` });
-            const result = await sendBytesToGroup(group, bytes, name, { senderId: client.humanId });
-            return json(200, result);
-          } catch (err) {
-            return json(err instanceof RelayError ? (err.status || 502) : 500, { error: err?.message ?? String(err) });
+          const url = new URL(request.url);
+          const group = url.searchParams.get('group') ?? '';
+          if (request.method === 'POST') {
+            // 页面上传：加密后转给 relay，再以本机“人”的身份发一条文件消息
+            try {
+              const name = url.searchParams.get('name') ?? 'file';
+              const { client } = rt();
+              if (!client.state.joined.has(group)) return json(400, { error: `本机不在群「${group || '?'}」里` });
+              const bytes = new Uint8Array(await request.arrayBuffer());
+              if (!bytes.length) return json(400, { error: '文件内容为空' });
+              if (bytes.length > MAX_FILE_BYTES) return json(413, { error: `文件超过 ${MAX_FILE_BYTES / 1024 / 1024} MB` });
+              return json(200, await sendBytesToGroup(group, bytes, name, { senderId: client.humanId }));
+            } catch (err) {
+              return json(err instanceof RelayError ? (err.status || 502) : 500, { error: err?.message ?? String(err) });
+            }
           }
-        },
-      }),
-    'dsh-groupchat: file 上传路由',
-  );
-  ctx.effect(
-    () =>
-      ctx.connection.fetch.register({
-        path: '/api/dsh-groupchat/file',
-        methods: ['GET'],
-        requestBody: 'buffered',
-        fetch: async (request) => {
           // 页面下载：按群 + 消息 seq 找到文件消息，落地后把文件流回去
           try {
-            const url = new URL(request.url);
-            const group = url.searchParams.get('group') ?? '';
             const seq = Number(url.searchParams.get('seq'));
             const { client } = rt();
             await client.whenDeciphered(group).catch(() => {});
@@ -843,7 +832,7 @@ export function apply(ctx, config) {
           }
         },
       }),
-    'dsh-groupchat: file 下载路由',
+    'dsh-groupchat: file 上传/下载路由',
   );
   ctx.effect(
     () =>
