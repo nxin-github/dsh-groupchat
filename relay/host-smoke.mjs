@@ -168,6 +168,9 @@ const emit = (name, ...args) => (listeners.get(name) ?? []).map((fn) => fn(...ar
 const liveConfig = { relayUrl: srv.url, token: 'test-token', memberId: 'fe', displayName: '前端 DSH', role: '前端', humanName: undefined, groups: [{ id: 'g1', sessionId: DUTY1 }, { id: 'g2', sessionId: DUTY2, nick: '前端二号' }] };
 const volatileConfig = Object.fromEntries(Object.keys(liveConfig).map((f) => [f, { get: () => liveConfig[f] }]));
 plugin.apply(ctx, volatileConfig);
+/** 等插件把身份/群密钥加载完（期间路由返回 503） */
+const ready = async () => { for (let i = 0; i < 100; i++) { try { const r = await routes.get('/api/dsh-groupchat/state').fetch(new Request('http://x/api/dsh-groupchat/state')); if (r.status !== 503) return; } catch (err) { if (err?.status !== 503) throw err; } await new Promise((r2) => setTimeout(r2, 50)); } throw new Error('插件初始化超时'); };
+await ready(); // 等身份/群密钥加载完，期间路由是 503
 
 const until = async (predicate, what, timeoutMs = 5_000) => {
   const deadline = Date.now() + timeoutMs;

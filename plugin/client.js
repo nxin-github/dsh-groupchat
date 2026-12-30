@@ -675,6 +675,7 @@ select.dsgc-input{appearance:auto}
           const group = current ?? stateRef.current?.id ?? null;
           try {
             const response = await fetch(`api/dsh-groupchat/state${group ? `?group=${encodeURIComponent(group)}` : ''}`, { signal });
+            if (response.status === 503) return; // 插件正在初始化（加载身份与群密钥）：下一轮轮询就好，不算错误
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const body = await response.json();
             if (!signal?.aborted) {

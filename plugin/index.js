@@ -144,6 +144,8 @@ export function apply(ctx, config) {
   let runtime = null;
   /** 连上 relay 后要做密钥对账的群（群主）；对账要先拉到群视图才知道自己是不是群主 */
   let pendingReconcile = [];
+  /** 身份与群密钥加载完成前不能建连：否则 ensureGroupKey 会先生成新密钥，随后又被文件里的旧密钥覆盖，内存/文件错位（自己发的消息自己解不开） */
+  let identityReady = Promise.resolve();
   /** groupId -> 上次向 relay 同步的时间 */
   const lastGroupSyncAt = new Map();
   /** 值班状态上报的即时触发（由下面的 effect 赋值；reconnect 后立刻对账一次） */
@@ -380,7 +382,10 @@ export function apply(ctx, config) {
     }
   }
 
+  let reconcilePending = false;
   function reconcile() {
+    if (!identityLoaded && !runtime) { reconcilePending = true; return null; } // 身份还在加载：记下来，加载完由启动链路补跑
+    reconcilePending = false;
     const settings = ensureMemberId(resolveSettings(config));
     if (runtime && same(runtime.settings, settings)) return runtime;
     if (runtime) {
@@ -490,6 +495,7 @@ export function apply(ctx, config) {
   reconcile = (...args) => {
     try {
       const r = reconcileInner(...args);
+      if (!r) return r;
       identityDiag.connect = { ok: true, at: Date.now() };
       queueMicrotask(() => dutyTick());
       return r;
@@ -501,19 +507,27 @@ export function apply(ctx, config) {
     }
   };
 
-  const rt = () => runtime ?? reconcile();
+  // 身份/群密钥没加载完之前不建连（否则会先生成新密钥再被文件里的旧密钥覆盖，内存/文件错位）。
+  // 这段时间里路由会拿到 503「正在初始化」，几百毫秒后页面轮询自然恢复。
+  let identityLoaded = false;
+  const rt = () => {
+    if (runtime) return runtime;
+    if (!identityLoaded) throw Object.assign(new Error('群聊插件正在初始化（加载身份与群密钥），请稍后刷新'), { status: 503 });
+    return reconcile();
+  };
 
   ctx.effect(() => {
     let alive = true;
-    openIdentityStore()
+    identityReady = openIdentityStore()
       .then(async (store) => {
         if (!alive) return null;
         identityStore = store;
         identityDiag.store = store ? (store.file ? 'file' : 'kv') : 'none';
-        if (!store) return null;
+        if (!store) { identityLoaded = true; return null; }
         identityDiag.file = store.file ?? null;
         if (store.file) log('info', `dsh-groupchat: 身份与群密钥保存在 ${store.file}`);
         for (const [gid, rec] of Object.entries(await store.readGroups())) if (rec?.keys) groupKeys.set(gid, rec);
+        identityLoaded = true; // 之后 ensureGroupKey 才允许生成新密钥
         const configured = typeof config?.groups?.get === 'function' ? config.groups.get() : config?.groups;
         for (const g of Array.isArray(configured) ? configured : []) if (g?.id) await ensureGroupKey(g.id);
         return store.read();
@@ -533,9 +547,9 @@ export function apply(ctx, config) {
         identityDiag.identity = { memberId: identity.memberId, keypair: !!identity.keypair, installId: !!identity.installId };
         identityDiag.groupKeys = [...groupKeys.keys()];
       })
-      .catch((err) => { identityDiag.error = String(err?.stack ?? err); log('warn', `dsh-groupchat: 读取持久化身份失败：${err?.message ?? err}`); })
+      .catch((err) => { identityDiag.error = String(err?.stack ?? err); identityLoaded = true; log('warn', `dsh-groupchat: 读取持久化身份失败（退回内存模式）：${err?.message ?? err}`); })
       .finally(() => {
-        if (alive) reconcile();
+        if (alive) reconcile(); // 加载完成：建连（也覆盖加载期间被推迟的 reconcile）
       });
     return () => {
       alive = false;
