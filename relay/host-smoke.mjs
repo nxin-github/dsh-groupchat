@@ -210,8 +210,7 @@ await check('apply 注册了四个工具、一段提示词、十四个路由', a
   assert.doesNotMatch(dutyPrompt, /g2（/, '看不到别的群（群按会话隔离）：' + dutyPrompt.slice(0, 200));
   // 非值班会话：不再被说成"有群昵称"，但知道能用工具求助
   const other = sections[0].text({ scope: { id: 'some-other-session' } });
-  assert.match(other, /不是任何群的值班会话，感知不到群里的消息，也不会被 @ 唤醒.*必须用 group 参数指定群/, '其它会话知道自己不在群里：' + other);
-  assert.match(other, /group_send/, '仍知道可以用工具求助');
+  assert.equal(other, '', '没加任何群的会话：没有群提示词，感知不到群（群成员是会话，不是机器）');
   assert.deepEqual([...routes.keys()].sort(), ['/api/dsh-groupchat/groups', '/api/dsh-groupchat/invite', '/api/dsh-groupchat/invites', '/api/dsh-groupchat/join', '/api/dsh-groupchat/kick', '/api/dsh-groupchat/leave', '/api/dsh-groupchat/message', '/api/dsh-groupchat/relay-groups', '/api/dsh-groupchat/reset-wake', '/api/dsh-groupchat/revoke-invite', '/api/dsh-groupchat/sessions', '/api/dsh-groupchat/state', '/api/dsh-groupchat/test']);
   assert.equal(tools.get('group_list').parameters.type, 'object');
 });
@@ -229,12 +228,15 @@ await check('工具的群解析：值班会话优先 → 唯一的群 → 否则
   // 当前会话是 g2 的值班会话 → g2
   assert.match((await run('group_members', {}, DUTY2)).text, /后端二号（离线） id=be/);
   // 当前会话不是任何群的值班会话 → 本机在两个群，要求指定
-  await assert.rejects(run('group_send', { text: 'hi' }, 'session-other'), /本会话不是任何群的值班会话，不能默认选群.*g1、g2/);
-  // 非值班会话即使本机只有一个群也不默认选（群按会话隔离）
-  assert.match((await run('group_list', {}, 'session-other')).text, /不是任何群的值班会话/);
+  // 没加群的会话：感知不到任何群（哪怕本机在群里）
+  await assert.rejects(run('group_send', { text: 'hi' }, 'session-other'), /本会话没有加入任何群/);
+  assert.match((await run('group_list', {}, 'session-other')).text, /本会话没有加入任何群/);
+  // 显式指定本机加入了但本会话没加的群 → 也不行
+  await assert.rejects(run('group_read', { group: 'g1' }, 'session-other'), /本会话不在群「g1」里/);
   // 显式指定
-  assert.match((await run('group_read', { group: 'g2' }, DUTY1)).text, /群「DSH 群聊 g2」/);
-  await assert.rejects(run('group_send', { text: 'hi', group: 'nope' }, DUTY1), /不在群「nope」/);
+  await assert.rejects(run('group_read', { group: 'g2' }, DUTY1), /本会话不在群「g2」里/, 'DUTY1 没加 g2，显式指定也不行');
+  assert.match((await run('group_read', { group: 'g2' }, DUTY2)).text, /群「DSH 群聊 g2」/, 'g2 的值班会话能读 g2');
+  await assert.rejects(run('group_send', { text: 'hi', group: 'nope' }, DUTY1), /本会话不在群「nope」里/);
 });
 
 await check('group_list / group_send / group_read / group_members 按群工作', async () => {
@@ -242,13 +244,13 @@ await check('group_list / group_send / group_read / group_members 按群工作',
   assert.equal(list.text, 'DSH 群聊 g1 id=g1（agent 2 人，在线 1；本会话是它的值班会话） 值班会话=session-duty-1', '只列本会话值班的群（g2 不是 DUTY1 的，不列）');
   const sent = await run('group_send', { text: '@后端二号 g2 里 @ 后端二号' }, DUTY2);
   assert.equal(sent.text, '已发送 g2 #1；@了：@后端二号；对方离线，已暂存，上线后补投：后端二号');
-  const sent2 = await run('group_send', { text: 'g1 里的消息，不 @', group: 'g1' }, 'session-other');
+  const sent2 = await run('group_send', { text: 'g1 里的消息，不 @' }, DUTY1); // 没加群的会话发不了；用 g1 的值班会话发
   assert.equal(sent2.text, '已发送 g1 #3；没有 @ 任何人'); // #2 是 g2 的离线系统消息
   const read = await run('group_read', { group: 'g1' }, DUTY1);
   assert.match(read.text, /^群「DSH 群聊 g1」\n#3 \d\d:\d\d 前端 DSH: g1 里的消息，不 @\n（共 1 条，最新一条是 #3）$/);
-  const withSystem = await run('group_read', { group: 'g2', includeSystem: true }, DUTY1);
+  const withSystem = await run('group_read', { group: 'g2', includeSystem: true }, DUTY2); // 群成员是会话：用 g2 的值班会话读
   assert.match(withSystem.text, /后端二号 现在没在值班/);
-  const members = await run('group_members', { group: 'g2' }, DUTY1);
+  const members = await run('group_members', { group: 'g2' }, DUTY2);
   assert.equal(members.text, '后端二号（离线） id=be\n前端二号（在线，本机） id=fe');
   await assert.rejects(run('group_read', { group: 'g1', limit: 0 }, DUTY1), /1–100/);
 });
@@ -421,7 +423,7 @@ await check('A4 多群唤醒：g1 的 @ 醒 g1 的值班会话，g2 的 @ 醒 g2
   const reply = srv.relay.state.groups.g2.messages.find((m) => m.replyTo === p2.id);
   assert.equal(reply.enc, true, '自动回帖是加密的');
   // 自己读回来是明文
-  const read2 = await tools.get('group_read').execute({ group: 'g2', limit: 10 }, {});
+  const read2 = await tools.get('group_read').execute({ group: 'g2', limit: 10 }, { agent: { id: DUTY2 } }); // 群成员是会话：要用 g2 的值班会话读
   assert.match(String(read2.text), /二号群处理好了/);
   assert.equal(reply.replyTo, p2.id);
   assert.equal(reply.group, 'g2');
@@ -508,7 +510,7 @@ await check('端到端加密：建群生成本地密钥；邀请码 relay 只存
   const stored = srv.relay.state.groups[G].messages.find((m) => m.seq === posted.seq);
   assert.equal(stored.enc, true, 'relay 上是密文');
   assert.ok(!String(stored.text).includes('机密'), 'relay 看不到明文');
-  const read = await tools.get('group_read').execute({ group: G, limit: 10 }, {});
+  const read = await tools.get('group_read').execute({ group: G, limit: 10 }, { agent: { id: DUTY1 } });
   assert.match(String(read.text), /机密内容/, '本机工具读到明文');
   // B 重启并配置这个群 → 入群（token 模式不用邀请码）
   B.stop();
@@ -530,7 +532,7 @@ await check('端到端加密：建群生成本地密钥；邀请码 relay 只存
   await until(async () => srv.relay.state.groups[G].messages.find((m) => m.seq === post2.seq)?.keyId === 1, '新消息用新密钥');
   // B 通过自己的 group_read 工具读（它的工具在 fakeCtx.tools.register 里）
   const bRead = bTools.get('group_read');
-  const read2 = await bRead.execute({ group: G, limit: 10 }, {});
+  const read2 = await bRead.execute({ group: G, limit: 10 }, { agent: { id: DUTY2 } }); // B 的群 2 值班会话
   assert.match(String(read2.text), /换钥后的新消息/, 'B 用新密钥读到明文：' + String(read2.text).slice(0, 200));
   assert.doesNotMatch(String(read2.text), /机密内容/, '换钥前的那条 B 没有 0 号密钥，读不到');
   void bGroupText;
@@ -660,9 +662,7 @@ await check('提示词按会话区分：值班会话看到完整规则；其它�
   assert.match(duty, /值班会话/);
   assert.match(duty, /\[群聊 @你\]/, '值班会话知道唤醒消息长什么样');
   const other = sections[0].text({ scope: { id: 'some-other-session' } });
-  assert.match(other, /不是任何群的值班会话，感知不到群里的消息，也不会被 @ 唤醒.*必须用 group 参数指定群/, other);
-  assert.doesNotMatch(other, /值班会话：群里的成员 @ 本机昵称/, '不会把自己当值班会话');
-  assert.match(other, /group_send/, '仍知道可以用工具求助');
+  assert.equal(other, '', '没加任何群的会话：没有群提示词，感知不到群（群成员是会话，不是机器）');
 });
 
 await check('密钥对账：两台机器各自给老群生成了不同的 0 号密钥（升级时的漏洞）→ 群主重连后把自己的密钥推给成员，成员按群主的密钥加解密，两边互通', async () => {
