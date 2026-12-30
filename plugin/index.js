@@ -873,8 +873,14 @@ export function apply(ctx, config) {
             const titleOf = new Map();
             for (const item of Array.isArray(titled) ? titled : []) if (item?.status === 'fulfilled' && item.value?.title) titleOf.set(item.sessionId, item.value.title.title);
             const canResume = typeof ctx.agents?.resume === 'function';
-            // 只列未归档的会话（归档的不能当值班会话）；按创建时间倒序
-            const sessions = records.filter((r) => !r.header.archived).map((r) => ({ id: r.header.id, title: titleOf.get(r.header.id) ?? '', createdAt: r.header.createdAt })).sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)).slice(0, 200);
+            // 候选 = 侧栏里能看到的会话：归档的不能当值班会话（和官方 dsh-schedule 同一判法：registry.archivedSessionIds）；
+            // subagent 会话（有 parentSession / origin=subagent）不是人开的会话。按创建时间倒序。
+            const rawArchived = ctx.get?.('workspaceRegistry')?.archivedSessionIds;
+            const archived = rawArchived ? (rawArchived instanceof Set ? rawArchived : new Set(rawArchived)) : null; // 数组或 Set 都兼容
+            const sessions = records
+              .filter((r) => !r.header.parentSession && r.header.origin !== 'subagent' && !archived?.has(r.header.id))
+              .map((r) => ({ id: r.header.id, title: titleOf.get(r.header.id) ?? '', createdAt: r.header.createdAt }))
+              .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
             return json(200, { sessions: sessions.slice(0, 200) });
           } catch (err) {
             return json(200, { sessions: [], error: err?.message ?? String(err) });
