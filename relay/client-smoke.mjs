@@ -305,6 +305,20 @@ await check('locale：zh/en 都是扁平字符串字典、键一致', () => {
     assert.ok(findAll(tree, (n) => n.type === 'span' && n.props.className === 'dsgc-mention').length >= 1, '人发的消息保留 @ 高亮');
     replyState = saved;
   });
+
+  await check('新建群对话框：值班会话和昵称必填带红星；群名可选标（可选）；标签不再提 sessionId', async () => {
+    const { element, tree } = await mountPage();
+    openCreate(tree);
+    const dialogTree = await settle(element);
+    const dialog = findAll(dialogTree, (n) => n.props?.role === 'dialog')[0];
+    assert.ok(dialog, '对话框打开');
+    const stars = findAll(dialog, (n) => n.type === 'span' && n.props?.className === 'dsgc-req');
+    assert.equal(stars.length, 2, '两个必填字段各一颗红星：' + stars.length);
+    const labels = findAll(dialog, (n) => n.type === 'span' && n.props?.className === 'dsgc-field-label').map(textOf);
+    assert.ok(labels.includes('值班会话*') && labels.includes('昵称*'), '必填标签：' + JSON.stringify(labels));
+    assert.ok(labels.includes('群名（可选）'), '可选字段标（可选）：' + JSON.stringify(labels));
+    assert.doesNotMatch(textOf(dialog), /sessionId/i, '不再提 sessionId');
+  });
 }
 
 delete globalThis.window;

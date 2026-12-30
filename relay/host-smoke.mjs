@@ -766,3 +766,29 @@ await check('DSH storage 单元名必须匹配 UNIT_NAME_RE（^[a-z][a-z0-9_]*$�
     disposers.forEach((d) => d());
   } finally { process.env.DSH_GROUPCHAT_HOME = prev; fs.rmSync(home, { recursive: true, force: true }); }
 });
+
+await check('新建群的值班会话下拉：活着或可恢复的会话不打 ⚠（标“被 @ 时自动打开”），已归档/恢复不了的才标 ⚠——和值班口径一致', async () => {
+  const ids = ['s-live', 's-closed', 's-archived', 's-broken'];
+  ctx.get = (k) => {
+    if (k === 'configEditor') return { edit: async (_e, fn) => { fn({}); return true; } };
+    if (k !== 'sessionQuery') return undefined;
+    return { listSessions: async () => ids.map((id) => ({ header: { id, archived: id === 's-archived', createdAt: 1 } })), readTitleSnapshots: async () => [] };
+  };
+  ctx.agents.get = (id) => (id === 's-live' ? {} : undefined);
+  ctx.agents.resume = async ({ resumeSessionId }) => { if (resumeSessionId === 's-broken') throw new Error('archived'); return { dispose: async () => {} }; };
+  // s-broken 恢复失败一次 → 进 unresumable
+  srv.relay.registerMember({ id: 'zz1', name: 'zz' });
+  liveConfig.groups = [{ id: 'g1', sessionId: 's-broken', nick: '' }];
+  srv.relay.openStream('fe', { send() {} });
+  const wake = { group: 'g1', seq: 77, id: 'm77', threadId: 'm77', fromId: 'zz1', fromName: 'zz', fromKind: 'agent', text: '@fe 醒', mentionOf: 'fe' };
+  listeners.get('relay/client/event')?.forEach((fn) => fn({ type: 'wake', data: wake }));
+  await until(() => [...listeners.keys()].length >= 0 && true, 'noop');
+  await new Promise((r) => setTimeout(r, 200));
+  const res = await routes.get('/api/dsh-groupchat/sessions').fetch(new Request('http://x/api/dsh-groupchat/sessions'));
+  const list = (await res.json()).sessions;
+  const by = Object.fromEntries(list.map((x) => [x.id, x]));
+  assert.equal(by['s-live'].dutyOk, true); assert.equal(by['s-live'].live, true);
+  assert.equal(by['s-closed'].dutyOk, true, '没开着但能恢复 → 合格'); assert.equal(by['s-closed'].live, false);
+  assert.equal(by['s-archived'].dutyOk, false, '已归档 → 不合格'); assert.equal(by['s-archived'].archived, true);
+  assert.equal(by['s-broken'].dutyOk, false, '恢复失败过 → 不合格，直到恢复成功');
+});

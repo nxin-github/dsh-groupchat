@@ -60,11 +60,12 @@
       offDuty: '值班会话没开着',
       onDutyTitle: '在值班：被 @ 时会唤醒它的值班会话',
       offDutyTitle: '没在值班：值班会话没开或没连上，@ 它的消息会暂存',
-      groupNameLabel: '群名（可选）',
+      groupNameLabel: '群名',
+      groupNameOptional: '（可选）',
       groupNamePlaceholder: '例如：联调群',
-      dutyLabel: '这个群在本机的值班会话 id（sessionId）',
-      dutyHint: '别人在这个群里 @ 你时，醒的就是这个会话；它要在 DSH 里开着。',
-      nickLabel: '在这个群里用的昵称（可选，留空用默认昵称）',
+      dutyLabel: '值班会话',
+      dutyHint: '别人 @ 这个群的机器时，醒的就是它。',
+      nickLabel: '昵称',
       nickPlaceholder: '例如：前端 DSH',
       created: '建群成功。右键群名 → 「生成邀请码」可以把人拉进来。',
       createdNotSaved: '群已经建好了（群 id：{id}），但这个 profile 不能从页面写插件配置：请到 Plugins → DSH 群聊 的配置页，把 {id} 加进 groups（值班会话 {session}）。先点“复制群 id”留存。',
@@ -122,7 +123,9 @@
       'config.nothingNeeded': '这个插件不需要配置：装好就能用。加群时填的昵称就是你在群里的名字。',
       'config.summary': '连接自建的群聊 relay：地址、群令牌、本机成员和值班会话。',
       'config.unavailable': '这个 profile 不能在界面里编辑配置，请改 cordis.patch.yml。',
-      'config.sessionNotLive': '（没开着）',
+      'config.sessionNotLive': '（无法恢复，不能当值班会话）',
+      'config.sessionResumable': '（没开着，被 @ 时自动打开）',
+      'config.sessionArchived': '（已归档）',
     },
     en: {
       panel: 'Group chat',
@@ -165,11 +168,12 @@
       offDuty: 'duty session not open',
       onDutyTitle: 'On duty: an @-mention wakes its duty session',
       offDutyTitle: 'Not on duty: duty session closed or not connected; @-mentions are stored',
-      groupNameLabel: 'Group name (optional)',
+      groupNameLabel: 'Group name',
+      groupNameOptional: ' (optional)',
       groupNamePlaceholder: 'e.g. Integration',
-      dutyLabel: 'This group\'s duty session id on this device (sessionId)',
-      dutyHint: 'This session wakes when someone @-mentions you in this group; keep it open in DSH.',
-      nickLabel: 'Nick in this group (optional; defaults to your display name)',
+      dutyLabel: 'Duty session',
+      dutyHint: 'When someone @-mentions this machine in the group, this session wakes up.',
+      nickLabel: 'Nickname',
       nickPlaceholder: 'e.g. Frontend DSH',
       created: 'Group created. Right-click it in the list and choose "Create invite code" to bring people in.',
       createdNotSaved: 'The group exists (id: {id}) but this profile cannot write plugin configuration from the page: add {id} to groups on the Plugins → DSH group chat configuration page (duty session {session}). Copy the id first.',
@@ -227,7 +231,9 @@
       'config.nothingNeeded': 'Nothing to configure: it works out of the box. The nickname you enter when joining is your name in that group.',
       'config.summary': 'Connects to a self-hosted chat relay: address, group token, this member and the duty session.',
       'config.unavailable': 'Configuration cannot be edited in this profile; edit cordis.patch.yml instead.',
-      'config.sessionNotLive': ' (not open)',
+      'config.sessionNotLive': ' (cannot be restored)',
+      'config.sessionResumable': ' (not open; opens when @-mentioned)',
+      'config.sessionArchived': ' (archived)',
     },
   };
 
@@ -349,6 +355,7 @@ select.dsgc-input{appearance:auto}
 .dsgc-field{display:flex;flex-direction:column;gap:4px;max-width:560px}
 .dsgc-field-label{font-size:13px;color:var(--dsw-alias-label-primary)}
 .dsgc-field-hint{margin:0;font-size:12px;color:var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary))}
+.dsgc-req{color:#d33;margin-left:2px;font-weight:700}
 .dsgc-form-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .dsgc-card{box-sizing:border-box;max-width:720px;margin:24px auto;padding:20px 24px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1)}
 .dsgc-title{margin:0 0 8px;font-size:18px;font-weight:600;line-height:1.4;color:var(--dsw-alias-label-primary)}
@@ -1001,11 +1008,11 @@ select.dsgc-input{appearance:auto}
           return h(
             'label',
             { className: 'dsgc-field', key: 'sessionId' },
-            h('span', { className: 'dsgc-field-label' }, text('dutyLabel')),
+            h('span', { className: 'dsgc-field-label' }, req(text('dutyLabel'))),
             list.length
               ? h('select', { className: 'dsgc-input', value: current, disabled: dialogBusy, 'aria-invalid': !!current && !list.find((x) => x.id === current)?.live, onChange: (event) => setDialogForm({ ...dialogForm, sessionId: event.target.value }) },
                   !known ? h('option', { value: current }, current ? `⚠ ${current}${text('config.sessionNotLive')}` : text('dutyPick')) : null,
-                  list.map((x) => h('option', { key: x.id, value: x.id }, `${x.live ? '' : '⚠ '}${x.title || x.id}${x.live ? '' : text('config.sessionNotLive')}`)),
+                  list.map((x) => h('option', { key: x.id, value: x.id }, `${x.dutyOk === false || x.archived ? '⚠ ' : ''}${x.title || x.id}${x.archived ? text('config.sessionArchived') : x.dutyOk === false ? text('config.sessionNotLive') : !x.live ? text('config.sessionResumable') : ''}`)),
                 )
               : h('input', { className: 'dsgc-input', value: current, placeholder: 'session-…', disabled: dialogBusy, autoComplete: 'off', spellCheck: false, onChange: (event) => setDialogForm({ ...dialogForm, sessionId: event.target.value }) }),
             sessions && sessions.length === 0 ? h('p', { className: 'dsgc-field-hint' }, text('dutyNoSessions')) : null,
@@ -1027,11 +1034,12 @@ select.dsgc-input{appearance:auto}
               onChange: (event) => setDialogForm({ ...dialogForm, about: event.target.value }),
             }),
           );
-        const field = (key, label, props = {}) =>
+        const req = (label) => [label, h('span', { className: 'dsgc-req', 'aria-hidden': 'true' }, '*')];
+        const field = (key, label, { required = false, ...props } = {}) =>
           h(
             'label',
             { className: 'dsgc-field', key },
-            h('span', { className: 'dsgc-field-label' }, label),
+            h('span', { className: 'dsgc-field-label' }, required ? req(label) : label),
             h('input', {
               className: 'dsgc-input',
               value: dialogForm[key] ?? '',
@@ -1333,17 +1341,17 @@ select.dsgc-input{appearance:auto}
                           )
                         : h('p', { className: 'dsgc-hint' }, text('saving'))
                       : dialog === 'duty'
-                        ? h('div', { className: 'dsgc-form' }, dutySelect(), field('nick', text('nickLabel'), { placeholder: text('nickPlaceholder') }), aboutField())
+                        ? h('div', { className: 'dsgc-form' }, dutySelect(), field('nick', text('nickLabel'), { required: true, placeholder: text('nickPlaceholder') }), aboutField())
                       : h(
                         'div',
                         { className: 'dsgc-form' },
                         dialog === 'create'
-                          ? field('name', text('groupNameLabel'), { placeholder: text('groupNamePlaceholder') })
+                          ? field('name', [text('groupNameLabel'), text('groupNameOptional')], { placeholder: text('groupNamePlaceholder') })
                           : field('invite', text('inviteLabel'), { placeholder: text('invitePlaceholder'), autoComplete: 'off', spellCheck: false, maxLength: 10 }),
                         dutySelect(),
                         h('p', { className: 'dsgc-hint' }, text('dutyHint')),
                         aboutField(),
-                        field('nick', text('nickLabel'), { placeholder: text('nickPlaceholder') }),
+                        field('nick', text('nickLabel'), { required: true, placeholder: text('nickPlaceholder') }),
                       ),
                   dialogResult
                     ? h('p', { className: `dsgc-hint${dialogResult.kind === 'error' ? ' dsgc-error' : ''}`, role: 'status' }, dialogResult.text)
