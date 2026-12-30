@@ -19,6 +19,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
+
+/** N 秒超时的 signal（不用 AbortSignal.timeout，旧运行时没有） */
+function timedOut(ms) { const c = new AbortController(); const t = setTimeout(() => c.abort(new DOMException('timeout', 'TimeoutError')), ms); t.unref?.(); c.signal.addEventListener('abort', () => clearTimeout(t), { once: true }); return c.signal; }
 import z from '@deepseek-ai/schemastery';
 import {
   DEFAULT_READ_LIMIT,
@@ -897,7 +900,7 @@ export function apply(ctx, config) {
           const token = String(body?.token ?? '');
           if (!/^https?:\/\//.test(relayUrl)) return json(400, { error: 'relay 地址要以 http:// 或 https:// 开头' });
           try {
-            const health = await fetch(`${relayUrl}/api/health`, { signal: AbortSignal.timeout(8_000) });
+            const health = await fetch(`${relayUrl}/api/health`, { signal: timedOut(8_000) });
             if (!health.ok) return json(200, { ok: false, error: `relay 的 /api/health 返回 ${health.status}` });
             const groups = await fetch(`${relayUrl}/api/groups`, { headers: token ? { authorization: `Bearer ${token}` } : {}, signal: AbortSignal.timeout(8_000) });
             if (groups.status === 401) return json(200, { ok: false, error: 'relay 连上了，但群令牌不对（401）' });

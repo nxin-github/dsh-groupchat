@@ -210,6 +210,18 @@ export function createRelayClient(options) {
 
   // ---------- HTTP ----------
 
+  /** 组合 signal：外部 abort 或超时先到为准；不依赖 AbortSignal.any/timeout（旧运行时没有）。 */
+  function timedSignal(signal, ms) {
+    const ctrl = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; ctrl.abort(new DOMException('timeout', 'TimeoutError')); }, ms);
+    timer.unref?.();
+    const onAbort = () => ctrl.abort(signal.reason);
+    if (signal?.aborted) onAbort(); else signal?.addEventListener('abort', onAbort, { once: true });
+    ctrl.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+    ctrl.signal.__timedOut = timedOut;
+    return ctrl.signal;
+  }
   async function request(method, path, body, signal) {
     let response;
     try {
@@ -217,7 +229,7 @@ export function createRelayClient(options) {
         method,
         headers: body === undefined ? headers : { ...headers, 'content-type': 'application/json' },
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: timedSignal(signal, REQUEST_TIMEOUT_MS),
       });
     } catch (err) {
       if (signal?.aborted) throw err;
