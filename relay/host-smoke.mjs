@@ -767,7 +767,7 @@ await check('DSH storage 单元名必须匹配 UNIT_NAME_RE（^[a-z][a-z0-9_]*$�
   } finally { process.env.DSH_GROUPCHAT_HOME = prev; fs.rmSync(home, { recursive: true, force: true }); }
 });
 
-await check('新建群的值班会话下拉：活着或可恢复的会话不打 ⚠（标“被 @ 时自动打开”），已归档/恢复不了的才标 ⚠——和值班口径一致', async () => {
+await check('值班会话下拉：开着的不标；没开着但没归档的标“没开着”（只陈述事实，不承诺能恢复）；已归档/恢复失败过的才 ⚠', async () => {
   const ids = ['s-live', 's-closed', 's-archived', 's-broken'];
   ctx.get = (k) => {
     if (k === 'configEditor') return { edit: async (_e, fn) => { fn({}); return true; } };
@@ -787,8 +787,8 @@ await check('新建群的值班会话下拉：活着或可恢复的会话不打 
   const res = await routes.get('/api/dsh-groupchat/sessions').fetch(new Request('http://x/api/dsh-groupchat/sessions'));
   const list = (await res.json()).sessions;
   const by = Object.fromEntries(list.map((x) => [x.id, x]));
-  assert.equal(by['s-live'].dutyOk, true); assert.equal(by['s-live'].live, true);
-  assert.equal(by['s-closed'].dutyOk, true, '没开着但能恢复 → 合格'); assert.equal(by['s-closed'].live, false);
-  assert.equal(by['s-archived'].dutyOk, false, '已归档 → 不合格'); assert.equal(by['s-archived'].archived, true);
-  assert.equal(by['s-broken'].dutyOk, false, '恢复失败过 → 不合格，直到恢复成功');
+  assert.equal(by['s-live'].usable, true); assert.equal(by['s-live'].live, true);
+  assert.equal(by['s-closed'].usable, true, '没开着、没归档、没失败过 → 可用（显示“没开着”，不承诺一定恢复）'); assert.equal(by['s-closed'].live, false);
+  assert.equal(by['s-archived'].usable, false, '已归档 → 不可用'); assert.equal(by['s-archived'].archived, true);
+  assert.equal(by['s-broken'].usable, false, '恢复失败过 → 不可用，直到恢复成功'); assert.equal(by['s-broken'].failed, true);
 });

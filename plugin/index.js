@@ -874,7 +874,9 @@ export function apply(ctx, config) {
             for (const item of Array.isArray(titled) ? titled : []) if (item?.status === 'fulfilled' && item.value?.title) titleOf.set(item.sessionId, item.value.title.title);
             // dutyOk = 此刻活着，或没归档且能恢复（被 @ 时会自动打开）——和值班上报同一口径；只有真的不能恢复的才标 ⚠
             const canResume = typeof ctx.agents?.resume === 'function';
-            const sessions = records.map((r) => { const live = !!ctx.agents.get(r.header.id); return { id: r.header.id, title: titleOf.get(r.header.id) ?? '', live, dutyOk: live || (canResume && !r.header.archived && !unresumable.has(r.header.id)), archived: !!r.header.archived, createdAt: r.header.createdAt }; }).sort((a, b) => (b.live - a.live) || (b.createdAt ?? 0) - (a.createdAt ?? 0));
+            const sessions = records.map((r) => { const live = !!ctx.agents.get(r.header.id); // usable = 此刻活着，或没归档且没恢复失败过（能不能恢复要等真 @ 一次才知道，这里只陈述事实不做承诺）
+              const archived = !!r.header.archived; const failed = unresumable.has(r.header.id);
+              return { id: r.header.id, title: titleOf.get(r.header.id) ?? '', live, usable: live || (!archived && !failed), archived, failed, createdAt: r.header.createdAt }; }).sort((a, b) => (b.live - a.live) || (b.createdAt ?? 0) - (a.createdAt ?? 0));
             return json(200, { sessions: sessions.slice(0, 200) });
           } catch (err) {
             return json(200, { sessions: [], error: err?.message ?? String(err) });
