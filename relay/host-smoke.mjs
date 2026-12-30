@@ -767,29 +767,22 @@ await check('DSH storage 单元名必须匹配 UNIT_NAME_RE（^[a-z][a-z0-9_]*$�
   } finally { process.env.DSH_GROUPCHAT_HOME = prev; fs.rmSync(home, { recursive: true, force: true }); }
 });
 
-await check('值班会话候选：排除归档（registry.archivedSessionIds）和 subagent，按创建时间倒序；没有 registry 时只排除 subagent', async () => {
-  const ids = ['s-a', 's-b', 's-archived', 's-sub'];
+await check('值班会话候选 = 侧栏会话 − 归档 − subagent；不在任何 workspace 的会话（只剩 id 的幽灵）不列', async () => {
+  const ids = ['s-a', 's-b', 's-archived', 's-sub', 's-ghost'];
   const prevGet = ctx.get;
   const q = () => ({ listSessions: async () => ids.map((id, i) => ({ header: { id, createdAt: 10 + i, ...(id === 's-sub' ? { origin: 'subagent', parentSession: 's-a' } : {}) } })), readTitleSnapshots: async () => [] });
-  ctx.get = (k) => {
-    if (k === 'configEditor') return { edit: async (_e, fn) => { fn({}); return true; } };
-    if (k === 'workspaceRegistry') return { archivedSessionIds: ['s-archived'] };
-    if (k !== 'sessionQuery') return prevGet?.(k);
-    return q();
-  };
+  // 侧栏有 a,b,archived,sub；ghost 不在任何 workspace；archived 归档
+  ctx.get = (k) => { if (k === 'configEditor') return { edit: async (_e, fn) => { fn({}); return true; } }; if (k === 'workspaceRegistry') return { list: () => [{ sessionIds: ['s-b', 's-archived', 's-sub', 's-a'] }], archivedSessionIds: ['s-archived'] }; if (k !== 'sessionQuery') return prevGet?.(k); return q(); };
   const list = (await (await routes.get('/api/dsh-groupchat/sessions').fetch(new Request('http://x/api/dsh-groupchat/sessions'))).json()).sessions;
-  assert.deepEqual(list.map((x) => x.id), ['s-a', 's-b'], '归档的不列、subagent 不列、按时间倒序：' + JSON.stringify(list));
-  ctx.get = (k) => (k === 'workspaceRegistry' ? undefined : (k === 'sessionQuery' ? q() : prevGet?.(k)));
-  const list2 = (await (await routes.get('/api/dsh-groupchat/sessions').fetch(new Request('http://x/api/dsh-groupchat/sessions'))).json()).sessions;
-  assert.deepEqual(list2.map((x) => x.id), ['s-b', 's-a'], '无 registry 时也不列 subagent：' + JSON.stringify(list2));
+  assert.deepEqual(list.map((x) => x.id), ['s-a', 's-b'], '只剩侧栏里未归档的人开会话：' + JSON.stringify(list));
+  // archivedSessionIds 是 Set 也行
+  ctx.get = (k) => { if (k === 'workspaceRegistry') return { list: () => [{ sessionIds: ['s-a', 's-b', 's-archived'] }], archivedSessionIds: new Set(['s-archived']) }; if (k === 'configEditor') return { edit: async (_e, fn) => { fn({}); return true; } }; if (k !== 'sessionQuery') return prevGet?.(k); return q(); };
+  const l2 = (await (await routes.get('/api/dsh-groupchat/sessions').fetch(new Request('http://x/api/dsh-groupchat/sessions'))).json()).sessions;
+  assert.deepEqual(l2.map((x) => x.id), ['s-a', 's-b']);
+  // 没有 registry：退回只排除 subagent（含 ghost，因为判断不了）
+  ctx.get = (k) => { if (k === 'workspaceRegistry') return undefined; if (k === 'configEditor') return { edit: async (_e, fn) => { fn({}); return true; } }; if (k !== 'sessionQuery') return prevGet?.(k); return q(); };
+  const l3 = (await (await routes.get('/api/dsh-groupchat/sessions').fetch(new Request('http://x/api/dsh-groupchat/sessions'))).json()).sessions;
+  assert.deepEqual(l3.map((x) => x.id), ['s-b', 's-a', 's-ghost'], '无 registry 时只排 subagent：' + JSON.stringify(l3));
   ctx.get = prevGet;
 });
 
-await check('archivedSessionIds 是 Set 时也能排除归档', async () => {
-  const prevGet = ctx.get;
-  const q = () => ({ listSessions: async () => [{ header: { id: 'x1', createdAt: 1 } }, { header: { id: 'x2', createdAt: 2 } }], readTitleSnapshots: async () => [] });
-  ctx.get = (k) => { if (k === 'configEditor') return { edit: async (_e, fn) => { fn({}); return true; } }; if (k === 'workspaceRegistry') return { archivedSessionIds: new Set(['x2']) }; if (k !== 'sessionQuery') return prevGet?.(k); return q(); };
-  const list = (await (await routes.get('/api/dsh-groupchat/sessions').fetch(new Request('http://x/api/dsh-groupchat/sessions'))).json()).sessions;
-  assert.deepEqual(list.map((x) => x.id), ['x1'], 'Set 形式的归档集合也生效');
-  ctx.get = prevGet;
-});

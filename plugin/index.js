@@ -873,14 +873,22 @@ export function apply(ctx, config) {
             const titleOf = new Map();
             for (const item of Array.isArray(titled) ? titled : []) if (item?.status === 'fulfilled' && item.value?.title) titleOf.set(item.sessionId, item.value.title.title);
             const canResume = typeof ctx.agents?.resume === 'function';
-            // 候选 = 侧栏里能看到的会话：归档的不能当值班会话（和官方 dsh-schedule 同一判法：registry.archivedSessionIds）；
-            // subagent 会话（有 parentSession / origin=subagent）不是人开的会话。按创建时间倒序。
-            const rawArchived = ctx.get?.('workspaceRegistry')?.archivedSessionIds;
-            const archived = rawArchived ? (rawArchived instanceof Set ? rawArchived : new Set(rawArchived)) : null; // 数组或 Set 都兼容
-            const sessions = records
-              .filter((r) => !r.header.parentSession && r.header.origin !== 'subagent' && !archived?.has(r.header.id))
-              .map((r) => ({ id: r.header.id, title: titleOf.get(r.header.id) ?? '', createdAt: r.header.createdAt }))
-              .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+            // 候选 = 侧栏里的会话：workspace.sessionIds 就是侧栏的集合（但含归档的），减去 archivedSessionIds，再排除 subagent。
+            // 不在 workspace 里的会话（临时的、被 detach 的）不在侧栏，也不该在这。
+            const registry = ctx.get?.('workspaceRegistry');
+            let sessions;
+            if (registry) {
+              const listed = new Set(registry.list().flatMap((w) => [...(w.sessionIds ?? [])]));
+              const rawArchived = registry.archivedSessionIds ?? [];
+              const archived = rawArchived instanceof Set ? rawArchived : new Set(rawArchived);
+              sessions = records
+                .filter((r) => listed.has(r.header.id) && !archived.has(r.header.id) && !r.header.parentSession && r.header.origin !== 'subagent')
+                .map((r) => ({ id: r.header.id, title: titleOf.get(r.header.id) ?? '', createdAt: r.header.createdAt }));
+            } else {
+              // 没有 registry：退回只排除 subagent（判断不了归档）
+              sessions = records.filter((r) => !r.header.parentSession && r.header.origin !== 'subagent').map((r) => ({ id: r.header.id, title: titleOf.get(r.header.id) ?? '', createdAt: r.header.createdAt }));
+            }
+            sessions.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
             return json(200, { sessions: sessions.slice(0, 200) });
           } catch (err) {
             return json(200, { sessions: [], error: err?.message ?? String(err) });
