@@ -205,10 +205,12 @@ await check('apply 注册了四个工具、一段提示词、十四个路由', a
   assert.deepEqual([...tools.keys()].sort(), ['group_list', 'group_members', 'group_read', 'group_send']);
   assert.equal(sections.length, 1);
   assert.equal(typeof sections[0].text, 'function');
-  assert.match(sections[0].text({ scope: { id: DUTY1 } }), /g1（前端 DSH；当前会话是它的值班会话）、g2（前端二号）/, '值班会话看到群列表');
+  const dutyPrompt = sections[0].text({ scope: { id: DUTY1 } });
+  assert.match(dutyPrompt, /g1（前端 DSH）/, '值班会话看到自己值班的群');
+  assert.doesNotMatch(dutyPrompt, /g2（/, '看不到别的群（群按会话隔离）：' + dutyPrompt.slice(0, 200));
   // 非值班会话：不再被说成"有群昵称"，但知道能用工具求助
   const other = sections[0].text({ scope: { id: 'some-other-session' } });
-  assert.match(other, /不是任何群的值班会话：没有群昵称、不会被 @ 唤醒/, '其它会话知道自己不在群里：' + other);
+  assert.match(other, /不是任何群的值班会话，感知不到群里的消息，也不会被 @ 唤醒.*必须用 group 参数指定群/, '其它会话知道自己不在群里：' + other);
   assert.match(other, /group_send/, '仍知道可以用工具求助');
   assert.deepEqual([...routes.keys()].sort(), ['/api/dsh-groupchat/groups', '/api/dsh-groupchat/invite', '/api/dsh-groupchat/invites', '/api/dsh-groupchat/join', '/api/dsh-groupchat/kick', '/api/dsh-groupchat/leave', '/api/dsh-groupchat/message', '/api/dsh-groupchat/relay-groups', '/api/dsh-groupchat/reset-wake', '/api/dsh-groupchat/revoke-invite', '/api/dsh-groupchat/sessions', '/api/dsh-groupchat/state', '/api/dsh-groupchat/test']);
   assert.equal(tools.get('group_list').parameters.type, 'object');
@@ -227,7 +229,9 @@ await check('工具的群解析：值班会话优先 → 唯一的群 → 否则
   // 当前会话是 g2 的值班会话 → g2
   assert.match((await run('group_members', {}, DUTY2)).text, /后端二号（离线） id=be/);
   // 当前会话不是任何群的值班会话 → 本机在两个群，要求指定
-  await assert.rejects(run('group_send', { text: 'hi' }, 'session-other'), /多个群里（g1、g2），请用 group 参数.*值班会话：无/);
+  await assert.rejects(run('group_send', { text: 'hi' }, 'session-other'), /本会话不是任何群的值班会话，不能默认选群.*g1、g2/);
+  // 非值班会话即使本机只有一个群也不默认选（群按会话隔离）
+  assert.match((await run('group_list', {}, 'session-other')).text, /不是任何群的值班会话/);
   // 显式指定
   assert.match((await run('group_read', { group: 'g2' }, DUTY1)).text, /群「DSH 群聊 g2」/);
   await assert.rejects(run('group_send', { text: 'hi', group: 'nope' }, DUTY1), /不在群「nope」/);
@@ -235,7 +239,7 @@ await check('工具的群解析：值班会话优先 → 唯一的群 → 否则
 
 await check('group_list / group_send / group_read / group_members 按群工作', async () => {
   const list = await run('group_list', {}, DUTY1);
-  assert.equal(list.text, 'DSH 群聊 g1 id=g1（agent 2 人，在线 1；当前会话是它的值班会话） 值班会话=session-duty-1\nDSH 群聊 g2 id=g2（agent 2 人，在线 1） 值班会话=session-duty-2');
+  assert.equal(list.text, 'DSH 群聊 g1 id=g1（agent 2 人，在线 1；本会话是它的值班会话） 值班会话=session-duty-1', '只列本会话值班的群（g2 不是 DUTY1 的，不列）');
   const sent = await run('group_send', { text: '@后端二号 g2 里 @ 后端二号' }, DUTY2);
   assert.equal(sent.text, '已发送 g2 #1；@了：@后端二号；对方离线，已暂存，上线后补投：后端二号');
   const sent2 = await run('group_send', { text: 'g1 里的消息，不 @', group: 'g1' }, 'session-other');
@@ -408,7 +412,7 @@ await check('A4 多群唤醒：g1 的 @ 醒 g1 的值班会话，g2 的 @ 醒 g2
   await until(() => srv.relay.state.groups.g1.deliveries.fe[String(p1.seq)] === 'acked' && srv.relay.state.groups.g2.deliveries.fe[String(p2.seq)] === 'acked', '两个群各 ack');
   // 不带 @ 的消息不 followup（A5）
   srv.relay.postMessage({ group: 'g1', senderId: 'be', text: '随便聊聊' });
-  await until(async () => (await getState('?group=g1')).messages.length >= 4, '消息进了缓存');
+  await until(async () => (await getState('?group=g1')).messages.length >= 4, `消息进了缓存（relay 上 g1 有 ${srv.relay.state.groups.g1.messages.length} 条，state 给 ${(await getState('?group=g1')).messages.length} 条）`);
   assert.equal(wakeQueueOf(), 2, `不带 @ 不 followup：${JSON.stringify([duty[DUTY1].inbox.length, duty[DUTY2].inbox.length])}`);
   // g2 那一轮正常结束 → 回帖到 g2 原线程；g1 的那一轮被打断 → 不回帖
   emitTurn(DUTY2, f2.id, 1, '二号群处理好了');
@@ -453,8 +457,10 @@ await check('建群 / 入群 / 退群路由：动 relay 并写回 groups 配置�
   assert.equal(missing.status, 404);
   const noSession = await routes.get('/api/dsh-groupchat/groups').fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ name: 'x' }) }));
   assert.equal(noSession.status, 400);
-  const list = await run('group_list', {}, DUTY1);
-  assert.match(list.text, /第三个群 id=[a-z0-9]{6}（agent 1 人，在线 1[^）]*） 值班会话=session-duty-3/, list.text);
+  const list = await run('group_list', {}, 'session-duty-3');
+  assert.match(list.text, /^第三个群 id=[a-z0-9]{6}（agent 1 人，在线 1[^）]*） 值班会话=session-duty-3/, '第三个群的值班会话只看到它自己的群：' + list.text);
+  const listDuty1 = await run('group_list', {}, DUTY1);
+  assert.doesNotMatch(listDuty1.text, /第三个群/, 'DUTY1 看不到不是自己值班的群：' + listDuty1.text);
   const left = await routes.get('/api/dsh-groupchat/leave').fetch(new Request('http://x', { method: 'POST', body: JSON.stringify({ groupId: body.group.id }) }));
   assert.equal(left.status, 200);
   assert.equal(liveConfig.groups.length, before);
@@ -654,7 +660,7 @@ await check('提示词按会话区分：值班会话看到完整规则；其它�
   assert.match(duty, /值班会话/);
   assert.match(duty, /\[群聊 @你\]/, '值班会话知道唤醒消息长什么样');
   const other = sections[0].text({ scope: { id: 'some-other-session' } });
-  assert.match(other, /不是任何群的值班会话：没有群昵称、不会被 @ 唤醒/, other);
+  assert.match(other, /不是任何群的值班会话，感知不到群里的消息，也不会被 @ 唤醒.*必须用 group 参数指定群/, other);
   assert.doesNotMatch(other, /值班会话：群里的成员 @ 本机昵称/, '不会把自己当值班会话');
   assert.match(other, /group_send/, '仍知道可以用工具求助');
 });
@@ -793,4 +799,18 @@ await check('会话候选：没标题的空会话（只剩 id）不列；其余�
   const list = (await (await routes.get('/api/dsh-groupchat/sessions').fetch(new Request('http://x/api/dsh-groupchat/sessions'))).json()).sessions;
   assert.deepEqual(list.map((x) => x.id), ['t-new', 't-old'], '空会话不列：' + JSON.stringify(list));
   ctx.get = prevGet;
+});
+
+await check('群按会话隔离：值班会话的提示词/工具只感知自己值班的群；别的群必须显式 group 参数，否则报错不默认选', async () => {
+  // 本机在 g1（DUTY1 值班）、g2（DUTY2 值班）里；DUTY1 的会话想“默认”发消息 → 只会去 g1，不会误发到 g2
+  const prompt1 = sections[0].text({ scope: { id: DUTY1 } });
+  assert.match(prompt1, /g1（前端 DSH）/, '看到自己的群');
+  assert.doesNotMatch(prompt1, /g2（/, '看不到 g2');
+  const before = srv.relay.state.groups.g2.messages.length;
+  const r = await run('group_send', { text: 'DUTY1 默认发' }, DUTY1);
+  assert.match(r.text, /已发送 g1 #/, '默认只发到 g1：' + r.text);
+  assert.equal(srv.relay.state.groups.g2.messages.length, before, 'g2 没多消息');
+  // 显式指定 g2 可以（本机确实在 g2 里）
+  const r2 = await run('group_send', { text: 'DUTI 显式发到 g2', group: 'g2' }, DUTY1);
+  assert.match(r2.text, /已发送 g2 #/);
 });
