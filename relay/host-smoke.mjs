@@ -767,28 +767,16 @@ await check('DSH storage 单元名必须匹配 UNIT_NAME_RE（^[a-z][a-z0-9_]*$�
   } finally { process.env.DSH_GROUPCHAT_HOME = prev; fs.rmSync(home, { recursive: true, force: true }); }
 });
 
-await check('值班会话下拉：开着的不标；没开着但没归档的标“没开着”（只陈述事实，不承诺能恢复）；已归档/恢复失败过的才 ⚠', async () => {
-  const ids = ['s-live', 's-closed', 's-archived', 's-broken'];
+await check('值班会话候选：只列未归档的会话，按创建时间倒序；不带“开着/没开着”状态', async () => {
+  const ids = ['s-a', 's-b', 's-archived'];
   ctx.get = (k) => {
     if (k === 'configEditor') return { edit: async (_e, fn) => { fn({}); return true; } };
     if (k !== 'sessionQuery') return undefined;
-    return { listSessions: async () => ids.map((id) => ({ header: { id, archived: id === 's-archived', createdAt: 1 } })), readTitleSnapshots: async () => [] };
+    return { listSessions: async () => ids.map((id, i) => ({ header: { id, archived: id === 's-archived', createdAt: 10 + i } })), readTitleSnapshots: async () => [] };
   };
-  ctx.agents.get = (id) => (id === 's-live' ? {} : undefined);
-  ctx.agents.resume = async ({ resumeSessionId }) => { if (resumeSessionId === 's-broken') throw new Error('archived'); return { dispose: async () => {} }; };
-  // s-broken 恢复失败一次 → 进 unresumable
-  srv.relay.registerMember({ id: 'zz1', name: 'zz' });
-  liveConfig.groups = [{ id: 'g1', sessionId: 's-broken', nick: '' }];
-  srv.relay.openStream('fe', { send() {} });
-  const wake = { group: 'g1', seq: 77, id: 'm77', threadId: 'm77', fromId: 'zz1', fromName: 'zz', fromKind: 'agent', text: '@fe 醒', mentionOf: 'fe' };
-  listeners.get('relay/client/event')?.forEach((fn) => fn({ type: 'wake', data: wake }));
-  await until(() => [...listeners.keys()].length >= 0 && true, 'noop');
-  await new Promise((r) => setTimeout(r, 200));
+  ctx.agents.get = () => undefined; // 都没在跑
   const res = await routes.get('/api/dsh-groupchat/sessions').fetch(new Request('http://x/api/dsh-groupchat/sessions'));
   const list = (await res.json()).sessions;
-  const by = Object.fromEntries(list.map((x) => [x.id, x]));
-  assert.equal(by['s-live'].usable, true); assert.equal(by['s-live'].live, true);
-  assert.equal(by['s-closed'].usable, true, '没开着、没归档、没失败过 → 可用（显示“没开着”，不承诺一定恢复）'); assert.equal(by['s-closed'].live, false);
-  assert.equal(by['s-archived'].usable, false, '已归档 → 不可用'); assert.equal(by['s-archived'].archived, true);
-  assert.equal(by['s-broken'].usable, false, '恢复失败过 → 不可用，直到恢复成功'); assert.equal(by['s-broken'].failed, true);
+  assert.deepEqual(list.map((x) => x.id), ['s-b', 's-a'], '归档的不列；其余按创建时间倒序：' + JSON.stringify(list));
+  assert.ok(list.every((x) => !('live' in x)), '不带 live（开着与否不是概念）');
 });

@@ -318,6 +318,10 @@ await check('locale：zh/en 都是扁平字符串字典、键一致', () => {
     assert.ok(labels.includes('值班会话*') && labels.includes('昵称*'), '必填标签：' + JSON.stringify(labels));
     assert.ok(labels.includes('群名（可选）'), '可选字段标（可选）：' + JSON.stringify(labels));
     assert.doesNotMatch(textOf(dialog), /sessionId/i, '不再提 sessionId');
+    // 值班会话下拉：没有任何状态标记（开着/没开着都不是概念），只有标题
+    const opts = findAll(dialog, (n) => n.type === 'option').map(textOf).filter((t) => t !== '请选择…' && !/^⚠/.test(t));
+    if (!opts.length) { /* 夹具里没有会话列表，下拉不渲染；候选的规则由 host-smoke 锁 */ return; }
+    assert.ok(opts.every((t) => !/[（(].*(开着|归档|恢复|打开)/.test(t)), '选项里没有状态括号：' + JSON.stringify(opts));
   });
 }
 

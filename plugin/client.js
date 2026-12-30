@@ -123,10 +123,6 @@
       'config.nothingNeeded': '这个插件不需要配置：装好就能用。加群时填的昵称就是你在群里的名字。',
       'config.summary': '连接自建的群聊 relay：地址、群令牌、本机成员和值班会话。',
       'config.unavailable': '这个 profile 不能在界面里编辑配置，请改 cordis.patch.yml。',
-      'config.sessionNotLive': '（恢复失败，不能当值班会话）',
-      'config.sessionClosed': '（没开着）',
-      'config.sessionArchived': '（已归档，不能用）',
-      'config.sessionUnknown': '（找不到这个会话）',
     },
     en: {
       panel: 'Group chat',
@@ -232,10 +228,6 @@
       'config.nothingNeeded': 'Nothing to configure: it works out of the box. The nickname you enter when joining is your name in that group.',
       'config.summary': 'Connects to a self-hosted chat relay: address, group token, this member and the duty session.',
       'config.unavailable': 'Configuration cannot be edited in this profile; edit cordis.patch.yml instead.',
-      'config.sessionNotLive': ' (failed to restore; unusable)',
-      'config.sessionClosed': ' (not open)',
-      'config.sessionArchived': ' (archived; unusable)',
-      'config.sessionUnknown': ' (session not found)',
     },
   };
 
@@ -1004,7 +996,7 @@ select.dsgc-input{appearance:auto}
         const budgetLimit = budget?.wakeLimit || wakeLimit;
         // 值班会话下拉：列出 DSH 的会话（开着的在前）；拿不到列表时退回手填 id
         const dutySelect = () => {
-          const list = [...(sessions ?? [])].sort((a, b) => (b.live ? 1 : 0) - (a.live ? 1 : 0));
+          const list = [...(sessions ?? [])]; // Host 已按未归档筛过、按时间排好
           const current = dialogForm.sessionId ?? '';
           const known = list.some((x) => x.id === current);
           return h(
@@ -1012,9 +1004,9 @@ select.dsgc-input{appearance:auto}
             { className: 'dsgc-field', key: 'sessionId' },
             h('span', { className: 'dsgc-field-label' }, req(text('dutyLabel'))),
             list.length
-              ? h('select', { className: 'dsgc-input', value: current, disabled: dialogBusy, 'aria-invalid': !!current && !list.find((x) => x.id === current)?.live, onChange: (event) => setDialogForm({ ...dialogForm, sessionId: event.target.value }) },
-                  !known ? h('option', { value: current }, current ? `${current}${text('config.sessionUnknown')}` : text('dutyPick')) : null,
-                  list.map((x) => h('option', { key: x.id, value: x.id }, `${x.usable ? '' : '⚠ '}${x.title || x.id}${x.live ? '' : x.usable ? text('config.sessionClosed') : x.archived ? text('config.sessionArchived') : text('config.sessionNotLive')}`)),
+              ? h('select', { className: 'dsgc-input', value: current, disabled: dialogBusy, 'aria-invalid': !!current && !list.some((x) => x.id === current), onChange: (event) => setDialogForm({ ...dialogForm, sessionId: event.target.value }) },
+                  !known ? h('option', { value: current }, current ? current : text('dutyPick')) : null,
+                  list.map((x) => h('option', { key: x.id, value: x.id }, x.title || x.id)),
                 )
               : h('input', { className: 'dsgc-input', value: current, placeholder: 'session-…', disabled: dialogBusy, autoComplete: 'off', spellCheck: false, onChange: (event) => setDialogForm({ ...dialogForm, sessionId: event.target.value }) }),
             sessions && sessions.length === 0 ? h('p', { className: 'dsgc-field-hint' }, text('dutyNoSessions')) : null,
