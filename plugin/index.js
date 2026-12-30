@@ -888,7 +888,8 @@ export function apply(ctx, config) {
               // 没有 registry：退回只排除 subagent（判断不了归档）
               sessions = records.filter((r) => !r.header.parentSession && r.header.origin !== 'subagent').map((r) => ({ id: r.header.id, title: titleOf.get(r.header.id) ?? '', createdAt: r.header.createdAt }));
             }
-            sessions.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+            // 有标题的排前面（只剩 id 的多是空会话/临时会话），同组按创建时间倒序
+            sessions.sort((a, b) => (!!b.title - !!a.title) || ((b.createdAt ?? 0) - (a.createdAt ?? 0)));
             return json(200, { sessions: sessions.slice(0, 200) });
           } catch (err) {
             return json(200, { sessions: [], error: err?.message ?? String(err) });

@@ -786,3 +786,11 @@ await check('值班会话候选 = 侧栏会话 − 归档 − subagent；不在�
   ctx.get = prevGet;
 });
 
+
+await check('会话候选：有标题的排在只剩 id 的前面', async () => {
+  const prevGet = ctx.get;
+  ctx.get = (k) => { if (k === 'configEditor') return { edit: async (_e, fn) => { fn({}); return true; } }; if (k === 'workspaceRegistry') return { list: () => [{ sessionIds: ['t-old', 'id-only', 't-new'] }], archivedSessionIds: [] }; if (k !== 'sessionQuery') return prevGet?.(k); return { listSessions: async () => [{ header: { id: 'id-only', createdAt: 30 } }, { header: { id: 't-new', createdAt: 20 } }, { header: { id: 't-old', createdAt: 10 } }], readTitleSnapshots: async () => [{ status: 'fulfilled', value: { sessionId: 't-old', title: { title: '老的有标题' } } }, { status: 'fulfilled', value: { sessionId: 't-new', title: { title: '新的有标题' } } }] }; };
+  const list = (await (await routes.get('/api/dsh-groupchat/sessions').fetch(new Request('http://x/api/dsh-groupchat/sessions'))).json()).sessions;
+  assert.deepEqual(list.map((x) => x.id), ['t-new', 't-old', 'id-only']);
+  ctx.get = prevGet;
+});
