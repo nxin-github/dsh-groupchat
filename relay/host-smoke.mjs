@@ -817,3 +817,15 @@ await check('群按会话隔离：值班会话的提示词/工具只感知自己
   const r2 = await run('group_send', { text: 'DUTI 显式发到 g2', group: 'g2' }, DUTY1);
   assert.match(r2.text, /已发送 g2 #/);
 });
+
+await check('被 @ 的那一轮里 group_send 回复同一条消息 → 拒绝（最终回答会自动发回，不然回两遍）', async () => {
+  srv.relay.postMessage({ group: 'g1', senderId: 'be', text: '@前端 DSH 再问一个' });
+  await until(() => duty[DUTY1].inbox.length >= 1, 'DUTY1 收到 @');
+  const f = duty[DUTY1].inbox.at(-1);
+  const seq = Number(f.content[0].text.match(/消息 #(\d+)/)[1]);
+  const r = await run('group_send', { text: '手动再回一遍', replyTo: seq }, DUTY1);
+  assert.match(r.text, /会自动发回群里，不用再手动发/, '拒绝重复回帖：' + r.text);
+  // 回复别的消息 / 不带 replyTo 仍然可以
+  const ok = await run('group_send', { text: '另一件事' }, DUTY1);
+  assert.match(ok.text, /已发送 g1 #/);
+});

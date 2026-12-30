@@ -235,6 +235,12 @@ function createCore(deps) {
       return [...trace].reverse();
     },
 
+    /** 某个会话当前正在处理的群消息（group, seq）；没有返回 null。给 group_send 判断“这一轮已经会自动回帖”用。 */
+    inFlightFor(agentId) {
+      for (const e of entries.values()) if (e.agentId === agentId && e.autoReply && (e.state === 'claimed' || e.state === 'queued' || e.state === 'replying')) return { group: e.wake.group, seq: e.wake.seq };
+      return null;
+    },
+
     /** 给页面/诊断看的只读快照。 */
     snapshot() {
       return [...entries.values()].map((e) => ({ group: e.wake.group, seq: e.wake.seq, state: e.state, turn: e.turn, fromName: e.wake.fromName }));

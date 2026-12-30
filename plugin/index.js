@@ -705,8 +705,12 @@ export function apply(ctx, config) {
           },
           output: textOutput,
           async execute(args, exec) {
-            const { client, settings } = rt();
+            const { client, settings, dispatcher } = rt();
             const group = pickGroup(args.group, exec);
+            // 正在被 @ 的那一轮：最终回答会自动发回原线程，别再手动回复同一条（会回两遍）
+            const inflight = dispatcher.inFlightFor?.(exec?.agent?.id);
+            const replySeq = Number.isSafeInteger(args.replyTo) ? args.replyTo : null;
+            if (inflight && inflight.group === group && replySeq === inflight.seq) return { text: `这一轮是对 #${inflight.seq} 的回复，你的最终回答会自动发回群里，不用再手动发。` };
             const result = await client.postMessage({ group, senderId: settings.memberId, text: args.text, replyTo: Number.isSafeInteger(args.replyTo) ? `m${args.replyTo}` : null, signal: exec?.signal });
             // 被 @ 的成员若是刚入群的（本机成员表里还没有名字），先刷新一次，让文案显示名字而不是 id
             const ids = [...(result.mentions ?? []), ...(result.wake?.woken ?? []), ...(result.wake?.stored ?? []), ...(result.wake?.suppressed ?? [])];

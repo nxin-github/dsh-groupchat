@@ -207,3 +207,16 @@ test('被回复唤醒 = 通知：照常 followup / ack，但这一轮结束不�
   assert.deepEqual(calls.ack, [['g1', 4]], '但照常 ack');
   assert.match(handler.trace().join('\n'), /不自动回帖/);
 });
+
+test('inFlightFor：正在处理的 @ 返回 (group, seq)；被回复唤醒（不自动回帖）或已结束的不算', async () => {
+  const { handler, calls } = rig();
+  assert.equal(handler.inFlightFor(SESSION), null);
+  handler.onWake(WAKE);
+  assert.deepEqual(handler.inFlightFor(SESSION), { group: 'g1', seq: 4 });
+  handler.onClaimed({ agentId: SESSION, messageId: calls.followup[0].id, turn: 1 });
+  handler.onSessionEvent(SESSION, turnEnd(1, 'completed'));
+  await settle();
+  assert.equal(handler.inFlightFor(SESSION), null, '结束后不算');
+  handler.onWake({ ...WAKE, replyTo: 'm2', replyToOwn: true, seq: 9, id: 'm9' });
+  assert.equal(handler.inFlightFor(SESSION), null, '回复通知不自动回帖，不算在处理');
+});
