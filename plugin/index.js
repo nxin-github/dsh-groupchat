@@ -485,9 +485,17 @@ export function apply(ctx, config) {
   }
   const reconcileInner = reconcile;
   reconcile = (...args) => {
-    const r = reconcileInner(...args);
-    queueMicrotask(() => dutyTick());
-    return r;
+    try {
+      const r = reconcileInner(...args);
+      identityDiag.connect = { ok: true, at: Date.now() };
+      queueMicrotask(() => dutyTick());
+      return r;
+    } catch (err) {
+      // 连接前的那一段（建 wake handler、拼提示词、创建客户端）抛错会让“连接”根本不发生，页面只显示“还没连上”却没有原因
+      identityDiag.connect = { ok: false, error: String(err?.stack ?? err), at: Date.now() };
+      log('error', `dsh-groupchat: 连接 relay 前就出错：${err?.stack ?? err}`);
+      throw err;
+    }
   };
 
   const rt = () => runtime ?? reconcile();
@@ -800,7 +808,7 @@ export function apply(ctx, config) {
             ...(current ? client.groupSnapshot(current) : { id: null, name: null, wakeLimit: 6, members: [], messages: [], budgets: {}, cacheSeq: 0 }),
             joined: isJoined,
             ok: snap.ok,
-            identityDiag,
+            identityDiag: { ...identityDiag, connect: identityDiag.connect ?? null },
             status: snap.status,
             error: snap.error,
             groups: settings.groups.map((g) => ({ id: g.id, sessionId: g.sessionId, nick: g.nick || null, joined: client.state.joined.has(g.id), dutyLive: !!ctx.agents.get(g.sessionId) || (!unresumable.has(g.sessionId) && typeof ctx.agents?.resume === 'function'), name: client.groupSnapshot(g.id).name })),

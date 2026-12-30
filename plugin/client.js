@@ -496,6 +496,11 @@ select.dsgc-input{appearance:auto}
       /** 身份存储诊断：一行，让用户和我都能看出持久化有没有生效 */
       function identityLine(d) {
         if (!d) return '';
+        if (d.connect && d.connect.ok === false) return `连接 relay 前出错：${String(d.connect.error).split('\n').slice(0, 2).join(' ')}`;
+        if (d.connect && d.connect.ok) return [identityStoreLine(d), '连接：已发起'].join(' · ');
+        return identityStoreLine(d);
+      }
+      function identityStoreLine(d) {
         if (d.error) return `身份存储异常：${String(d.error).split('\n')[0]}`;
         if (d.store === 'pending') return '身份存储：正在初始化…';
         if (d.store === 'none') return '身份存储：不可用（身份和群密钥只在内存里，重启会丢）';
