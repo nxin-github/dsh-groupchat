@@ -229,6 +229,15 @@ export function apply(ctx, config) {
         if (kv) {
           try {
           const unit = await kv.open({ name: 'dsh_groupchat_identity', version: 2, tables: ['identity', 'groups'], hasGlobal: false, compatibleVersions: [1] }) // 单元名只能 [a-z][a-z0-9_]*;
+          // 1.3.9 之前 kv 打不开时曾退到文件存储；kv 可用后以 kv 为唯一真相：把文件里有、kv 没有的群迁进来，然后删掉文件
+          const legacy = fileStore();
+          try {
+            const legacyGroups = await legacy.readGroups();
+            const existing = (await unit.loadAll()).tables?.groups ?? {};
+            for (const [gid, rec] of Object.entries(legacyGroups)) if (rec?.keys && !existing[gid]) await unit.putRecord('groups', gid, rec);
+            if (!(await unit.loadAll()).tables?.identity?.me) { const li = await legacy.read(); if (li?.memberId) await unit.putRecord('identity', 'me', li); }
+            await fs.rm(legacy.file, { force: true });
+          } catch (err) { log('warn', `dsh-groupchat: 迁移旧身份文件失败（忽略）：${err?.message ?? err}`); }
           return {
             async read() { return (await unit.loadAll()).tables?.identity?.me ?? null; },
             put: (rec) => unit.putRecord('identity', 'me', rec),
