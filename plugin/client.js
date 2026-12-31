@@ -342,15 +342,17 @@ select.dsgc-input{appearance:auto}
 .dsgc-root .dsgc-menu .dsgc-menu-danger svg{color:inherit}
 .dsgc-root .dsgc-menu .dsgc-menu-sep{height:1px;margin:4px 6px;background:var(--dsw-alias-border-l1)}
 .dsgc-overlay{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:var(--dsw-alias-bg-overlay);z-index:10}
-.dsgc-dialog{box-sizing:border-box;width:min(520px,92%);padding:16px 20px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);box-shadow:none}
+.dsgc-dialog{box-sizing:border-box;width:min(520px,92%);max-height:min(88vh,720px);display:flex;flex-direction:column;padding:16px 20px 20px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);box-shadow:none}
 .dsgc-dialog-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
 .dsgc-dialog-head h3{margin:0;font-size:15px;font-weight:600}
-.dsgc-form{display:flex;flex-direction:column;gap:12px}
+.dsgc-form{display:flex;flex-direction:column;gap:14px;min-height:0}
+.dsgc-dialog > .dsgc-form, .dsgc-dialog > .dsgc-note, .dsgc-dialog > .dsgc-hint{overflow-y:auto;min-height:0}
+.dsgc-dialog-head{flex:none}
 .dsgc-field{display:flex;flex-direction:column;gap:4px;max-width:560px}
 .dsgc-field-label{font-size:13px;color:var(--dsw-alias-label-primary)}
 .dsgc-field-hint{margin:0;font-size:12px;color:var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary))}
 .dsgc-req{color:#d33;margin-left:2px;font-weight:700}
-.dsgc-form-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.dsgc-form-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex:none;margin-top:20px}
 .dsgc-card{box-sizing:border-box;max-width:720px;margin:24px auto;padding:20px 24px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-alias-bg-layer-1)}
 .dsgc-title{margin:0 0 8px;font-size:18px;font-weight:600;line-height:1.4;color:var(--dsw-alias-label-primary)}
 .dsgc-note{margin:0;color:var(--dsw-alias-label-secondary)}
